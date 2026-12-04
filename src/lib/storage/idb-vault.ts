@@ -79,6 +79,8 @@ interface VaultSchema {
   storageTarget: StorageTarget
   localDriveManifest: ScopedDriveManifestRecord
   hostingRelayUrl: string
+  botToken: string
+  botUsername: string
 }
 
 type VaultKey = keyof VaultSchema
@@ -163,6 +165,8 @@ export const idbVault = {
       idbVault.remove('storageTarget'),
       idbVault.remove('localDriveManifest'),
       idbVault.remove('hostingRelayUrl'),
+      idbVault.remove('botToken'),
+      idbVault.remove('botUsername'),
     ])
   },
 

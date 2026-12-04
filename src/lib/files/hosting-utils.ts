@@ -19,9 +19,24 @@ export interface RelayHealthStatus {
   checked: boolean
   reachable: boolean
   configured: boolean
+  serverConfigured?: boolean
+  hasSealSecret?: boolean
   maxBytes: number
   hasCustomBotApi: boolean
   error?: string
+}
+
+export interface VerifyBotTokenResult {
+  ok: boolean
+  bot: {
+    id: number
+    username: string | null
+    firstName: string
+  }
+  canAccessChat: boolean | null
+  chatAccessError: string | null
+  sealedToken: string
+  encrypted: boolean
 }
 
 export function normalizeHostingOrigin(baseUrl?: string | null): string {
@@ -39,18 +54,25 @@ export function buildHostingLinks(params: {
   item: DriveItem
   target: StorageTarget | null
   baseUrl?: string | null
+  sealedBotToken?: string | null
 }): HostingLinks {
-  const { item, target, baseUrl } = params
+  const { item, target, baseUrl, sealedBotToken } = params
   const origin = normalizeHostingOrigin(baseUrl)
   const chatId = target && target.peerId !== 'me' ? String(target.peerId) : null
   const canUseCdnRelay = Boolean(item.messageId && chatId)
   const encodedName = encodeURIComponent(item.name)
+  const btQuery = sealedBotToken ? `bt=${encodeURIComponent(sealedBotToken)}` : ''
 
-  const rawInlineUrl =
+  const rawBaseUrl =
     canUseCdnRelay && chatId && item.messageId
       ? `${origin}/cdn/${encodeURIComponent(chatId)}/${item.messageId}/${encodedName}`
       : null
-  const rawDownloadUrl = rawInlineUrl ? `${rawInlineUrl}?download=1` : null
+  const rawInlineUrl = rawBaseUrl ? (btQuery ? `${rawBaseUrl}?${btQuery}` : rawBaseUrl) : null
+  const rawDownloadUrl = rawBaseUrl
+    ? btQuery
+      ? `${rawBaseUrl}?download=1&${btQuery}`
+      : `${rawBaseUrl}?download=1`
+    : null
 
   return {
     origin,
@@ -66,6 +88,7 @@ export function buildHostingLinks(params: {
 
 export async function checkHostingRelayHealth(
   baseUrl?: string | null,
+  botTokenOrSealed?: string | null,
 ): Promise<RelayHealthStatus> {
   const origin = normalizeHostingOrigin(baseUrl)
   if (!origin) {
@@ -80,8 +103,15 @@ export async function checkHostingRelayHealth(
   }
 
   try {
-    const res = await fetch(`${origin}/api/raw?health=1`, {
+    const cleanToken = botTokenOrSealed?.trim() ?? ''
+    const isSealed = cleanToken.startsWith('s1.') || cleanToken.startsWith('b1.')
+    const endpoint = isSealed
+      ? `${origin}/api/raw?health=1&bt=${encodeURIComponent(cleanToken)}`
+      : `${origin}/api/raw?health=1`
+
+    const res = await fetch(endpoint, {
       cache: 'no-store',
+      headers: !isSealed && cleanToken ? { 'X-Fylune-Bot-Token': cleanToken } : undefined,
     })
     const contentType = res.headers.get('content-type') ?? ''
     if (!res.ok || !contentType.toLowerCase().includes('application/json')) {
@@ -99,6 +129,8 @@ export async function checkHostingRelayHealth(
     const payload = (await res.json()) as {
       ok?: boolean
       configured?: boolean
+      serverConfigured?: boolean
+      hasSealSecret?: boolean
       maxBytes?: number
       hasCustomBotApi?: boolean
     }
@@ -106,6 +138,8 @@ export async function checkHostingRelayHealth(
       checked: true,
       reachable: true,
       configured: Boolean(payload.configured ?? payload.ok),
+      serverConfigured: Boolean(payload.serverConfigured),
+      hasSealSecret: Boolean(payload.hasSealSecret),
       maxBytes:
         typeof payload.maxBytes === 'number' && payload.maxBytes > 0
           ? payload.maxBytes
@@ -122,6 +156,35 @@ export async function checkHostingRelayHealth(
       error: err instanceof Error ? err.message : 'Unable to reach /api/raw',
     }
   }
+}
+
+export async function verifyAndSealBotToken(params: {
+  botToken: string
+  checkChatId?: string | null
+  baseUrl?: string | null
+}): Promise<VerifyBotTokenResult> {
+  const origin = normalizeHostingOrigin(params.baseUrl)
+  if (!origin) {
+    throw new Error('No hosting relay URL is available.')
+  }
+
+  const res = await fetch(`${origin}/api/raw`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      botToken: params.botToken.trim(),
+      ...(params.checkChatId ? { checkChatId: params.checkChatId } : {}),
+    }),
+  })
+
+  const payload = (await res.json().catch(() => null)) as
+    | (VerifyBotTokenResult & { error?: string })
+    | null
+
+  if (!res.ok || !payload?.ok) {
+    throw new Error(payload?.error || `Relay verification failed (HTTP ${res.status}).`)
+  }
+  return payload
 }
 
 export function bytesToDataUri(bytes: Uint8Array, mimeType: string): Promise<string> {

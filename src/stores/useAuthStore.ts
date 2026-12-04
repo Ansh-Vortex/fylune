@@ -42,6 +42,8 @@ interface AuthState {
   sessionMeta: SessionMeta | null
   storageTarget: StorageTarget | null
   hostingRelayUrl: string
+  botToken: string
+  botUsername: string
   connectionState: ConnectionState
   hasPasscode: boolean
   autoLockMinutes: number
@@ -52,6 +54,7 @@ interface AuthState {
   saveCredentials: (creds: Omit<ApiCredentials, 'updatedAt'>) => Promise<void>
   setStorageTarget: (target: StorageTarget | null) => Promise<void>
   setHostingRelayUrl: (url: string) => Promise<void>
+  setBotToken: (token: string, username?: string | null) => Promise<void>
   completeLogin: (profile: TelegramProfile) => Promise<void>
   refreshProfile: () => Promise<void>
   setConnectionState: (state: ConnectionState) => void
@@ -80,6 +83,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   sessionMeta: null,
   storageTarget: null,
   hostingRelayUrl: '',
+  botToken: '',
+  botUsername: '',
   connectionState: 'offline',
   hasPasscode: false,
   autoLockMinutes: 0,
@@ -91,15 +96,25 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     set({ phase: 'bootstrapping', bootMessage: null })
 
     try {
-      const [savedCreds, savedPasscode, lockState, sessionMeta, storageTarget, hostingRelayUrl] =
-        await Promise.all([
-          idbVault.get('apiCredentials'),
-          idbVault.get('passcode'),
-          idbVault.get('lockState'),
-          idbVault.get('sessionMeta'),
-          idbVault.get('storageTarget'),
-          idbVault.get('hostingRelayUrl'),
-        ])
+      const [
+        savedCreds,
+        savedPasscode,
+        lockState,
+        sessionMeta,
+        storageTarget,
+        hostingRelayUrl,
+        savedBotToken,
+        savedBotUsername,
+      ] = await Promise.all([
+        idbVault.get('apiCredentials'),
+        idbVault.get('passcode'),
+        idbVault.get('lockState'),
+        idbVault.get('sessionMeta'),
+        idbVault.get('storageTarget'),
+        idbVault.get('hostingRelayUrl'),
+        idbVault.get('botToken'),
+        idbVault.get('botUsername'),
+      ])
 
       if (gen !== bootstrapGeneration) return
 
@@ -139,6 +154,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         sessionMeta,
         storageTarget,
         hostingRelayUrl: hostingRelayUrl ?? '',
+        botToken: savedBotToken ?? '',
+        botUsername: savedBotUsername ?? '',
       })
 
       const result = await restoreTelegramSession(effectiveCreds)
@@ -155,6 +172,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         if (gen !== bootstrapGeneration) return
         let nextTarget = storageTarget
         let nextRelayUrl = hostingRelayUrl ?? ''
+        let nextBotToken = savedBotToken ?? ''
+        let nextBotUsername = savedBotUsername ?? ''
 
         if (remoteConfig) {
           if (
@@ -171,6 +190,20 @@ export const useAuthStore = create<AuthState>((set, get) => ({
             nextRelayUrl = remoteConfig.hostingRelayUrl
             await idbVault.set('hostingRelayUrl', nextRelayUrl)
           }
+          if (
+            remoteConfig.botToken &&
+            (!nextBotToken || remoteConfig.updatedAt >= (storageTarget?.selectedAt ?? 0))
+          ) {
+            nextBotToken = remoteConfig.botToken
+            await idbVault.set('botToken', nextBotToken)
+          }
+          if (
+            remoteConfig.botUsername &&
+            (!nextBotUsername || remoteConfig.updatedAt >= (storageTarget?.selectedAt ?? 0))
+          ) {
+            nextBotUsername = remoteConfig.botUsername
+            await idbVault.set('botUsername', nextBotUsername)
+          }
         }
 
         if (gen !== bootstrapGeneration) return
@@ -180,6 +213,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
           sessionMeta: latestMeta,
           storageTarget: nextTarget,
           hostingRelayUrl: nextRelayUrl,
+          botToken: nextBotToken,
+          botUsername: nextBotUsername,
           bootMessage: null,
         })
         return
@@ -235,6 +270,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     void saveAccountConfigToTelegram({
       storageTarget: target,
       hostingRelayUrl: get().hostingRelayUrl,
+      botToken: get().botToken,
+      botUsername: get().botUsername,
     })
   },
 
@@ -249,6 +286,31 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     void saveAccountConfigToTelegram({
       storageTarget: get().storageTarget,
       hostingRelayUrl: clean,
+      botToken: get().botToken,
+      botUsername: get().botUsername,
+    })
+  },
+
+  setBotToken: async (token, username) => {
+    const clean = token.trim()
+    const cleanUsername = clean ? (username?.trim().replace(/^@+/, '') ?? '') : ''
+    if (clean) {
+      await idbVault.set('botToken', clean)
+      if (cleanUsername) {
+        await idbVault.set('botUsername', cleanUsername)
+      } else {
+        await idbVault.remove('botUsername')
+      }
+    } else {
+      await idbVault.remove('botToken')
+      await idbVault.remove('botUsername')
+    }
+    set({ botToken: clean, botUsername: cleanUsername })
+    await saveAccountConfigToTelegram({
+      storageTarget: get().storageTarget,
+      hostingRelayUrl: get().hostingRelayUrl,
+      botToken: clean,
+      botUsername: cleanUsername,
     })
   },
 
@@ -262,10 +324,12 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       autoLockMinutes: get().autoLockMinutes,
     })
 
-    // Immediately restore storage target & hosting config from the Telegram account on any device/IP
+    // Immediately restore storage target, bot token & hosting config from the Telegram account on any device/IP
     const remoteConfig = await loadAccountConfigFromTelegram().catch(() => null)
     let resolvedTarget = get().storageTarget
     let resolvedRelay = get().hostingRelayUrl
+    let resolvedBotToken = get().botToken
+    let resolvedBotUsername = get().botUsername
 
     if (remoteConfig) {
       if (remoteConfig.storageTarget) {
@@ -276,10 +340,20 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         resolvedRelay = remoteConfig.hostingRelayUrl
         await idbVault.set('hostingRelayUrl', resolvedRelay)
       }
-    } else if (resolvedTarget || resolvedRelay) {
+      if (remoteConfig.botToken) {
+        resolvedBotToken = remoteConfig.botToken
+        await idbVault.set('botToken', resolvedBotToken)
+      }
+      if (remoteConfig.botUsername) {
+        resolvedBotUsername = remoteConfig.botUsername
+        await idbVault.set('botUsername', resolvedBotUsername)
+      }
+    } else if (resolvedTarget || resolvedRelay || resolvedBotToken) {
       await saveAccountConfigToTelegram({
         storageTarget: resolvedTarget,
         hostingRelayUrl: resolvedRelay,
+        botToken: resolvedBotToken,
+        botUsername: resolvedBotUsername,
       })
     }
 
@@ -289,6 +363,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       sessionMeta,
       storageTarget: resolvedTarget,
       hostingRelayUrl: resolvedRelay,
+      botToken: resolvedBotToken,
+      botUsername: resolvedBotUsername,
       bootMessage: null,
     })
   },
@@ -397,6 +473,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         sessionMeta: null,
         storageTarget: null,
         hostingRelayUrl: '',
+        botToken: '',
+        botUsername: '',
         connectionState: 'offline',
         hasPasscode: false,
         credentials: clearCredentials ? null : get().credentials,

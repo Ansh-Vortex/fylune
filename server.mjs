@@ -66,9 +66,14 @@ function setSecurityHeaders(res) {
 }
 
 async function handleRelayRequest(req, res, targetUrl) {
-  if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') {
+  if (
+    req.method !== 'GET' &&
+    req.method !== 'HEAD' &&
+    req.method !== 'POST' &&
+    req.method !== 'OPTIONS'
+  ) {
     res.statusCode = 405
-    res.setHeader('Allow', 'GET, HEAD, OPTIONS')
+    res.setHeader('Allow', 'GET, HEAD, POST, OPTIONS')
     res.setHeader('Content-Type', 'application/json')
     res.end(JSON.stringify({ ok: false, error: 'Method Not Allowed' }))
     return
@@ -81,13 +86,37 @@ async function handleRelayRequest(req, res, targetUrl) {
       else if (Array.isArray(v)) headers.set(k, v.join(', '))
     }
 
-    const webReq = new Request(targetUrl.toString(), { method: req.method, headers })
+    let bodyText
+    if (req.method === 'POST') {
+      const chunks = []
+      let total = 0
+      for await (const chunk of req) {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+        total += buf.length
+        if (total > 32 * 1024) {
+          res.statusCode = 413
+          res.setHeader('Content-Type', 'application/json')
+          res.end(JSON.stringify({ ok: false, error: 'Payload Too Large' }))
+          return
+        }
+        chunks.push(buf)
+      }
+      bodyText = Buffer.concat(chunks).toString('utf8')
+    }
+
+    const webReq = new Request(targetUrl.toString(), {
+      method: req.method,
+      headers,
+      ...(bodyText !== undefined ? { body: bodyText } : {}),
+    })
     const webRes =
       req.method === 'OPTIONS'
         ? relay.OPTIONS()
         : req.method === 'HEAD'
           ? await relay.HEAD(webReq)
-          : await relay.GET(webReq)
+          : req.method === 'POST'
+            ? await relay.POST(webReq)
+            : await relay.GET(webReq)
 
     res.statusCode = webRes.status
     webRes.headers.forEach((value, key) => {

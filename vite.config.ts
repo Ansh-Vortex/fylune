@@ -10,6 +10,7 @@ import {
   GET as handleRawGet,
   HEAD as handleRawHead,
   OPTIONS as handleRawOptions,
+  POST as handleRawPost,
 } from './api/raw.ts'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -31,6 +32,9 @@ function createCdnRelayPlugin(): Plugin {
     }
     if (env.TELEGRAM_ALLOWED_CHAT_IDS && !process.env.TELEGRAM_ALLOWED_CHAT_IDS) {
       process.env.TELEGRAM_ALLOWED_CHAT_IDS = env.TELEGRAM_ALLOWED_CHAT_IDS
+    }
+    if (env.TELEGRAM_SEAL_SECRET && !process.env.TELEGRAM_SEAL_SECRET) {
+      process.env.TELEGRAM_SEAL_SECRET = env.TELEGRAM_SEAL_SECRET
     }
 
     middlewares.use((req, res, next) => {
@@ -63,9 +67,14 @@ function createCdnRelayPlugin(): Plugin {
         return
       }
 
-      if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') {
+      if (
+        req.method !== 'GET' &&
+        req.method !== 'HEAD' &&
+        req.method !== 'POST' &&
+        req.method !== 'OPTIONS'
+      ) {
         res.statusCode = 405
-        res.setHeader('Allow', 'GET, HEAD, OPTIONS')
+        res.setHeader('Allow', 'GET, HEAD, POST, OPTIONS')
         res.setHeader('Content-Type', 'application/json')
         res.end(JSON.stringify({ ok: false, error: 'Method Not Allowed' }))
         return
@@ -79,13 +88,37 @@ function createCdnRelayPlugin(): Plugin {
             else if (Array.isArray(v)) headers.set(k, v.join(', '))
           }
 
-          const webReq = new Request(targetUrl.toString(), { method: req.method, headers })
+          let bodyText: string | undefined
+          if (req.method === 'POST') {
+            const chunks: Buffer[] = []
+            let total = 0
+            for await (const chunk of req) {
+              const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array)
+              total += buf.length
+              if (total > 32 * 1024) {
+                res.statusCode = 413
+                res.setHeader('Content-Type', 'application/json')
+                res.end(JSON.stringify({ ok: false, error: 'Payload Too Large' }))
+                return
+              }
+              chunks.push(buf)
+            }
+            bodyText = Buffer.concat(chunks).toString('utf8')
+          }
+
+          const webReq = new Request(targetUrl.toString(), {
+            method: req.method,
+            headers,
+            ...(bodyText !== undefined ? { body: bodyText } : {}),
+          })
           const webResponse =
             req.method === 'OPTIONS'
               ? handleRawOptions()
               : req.method === 'HEAD'
                 ? await handleRawHead(webReq)
-                : await handleRawGet(webReq)
+                : req.method === 'POST'
+                  ? await handleRawPost(webReq)
+                  : await handleRawGet(webReq)
 
           res.statusCode = webResponse.status
           webResponse.headers.forEach((value, key) => {

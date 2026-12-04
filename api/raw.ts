@@ -19,6 +19,7 @@ declare const process:
 const DEFAULT_BOT_API_BASE = 'https://api.telegram.org'
 const OFFICIAL_BOT_MAX_BYTES = 20 * 1024 * 1024
 const SELF_HOSTED_BOT_MAX_BYTES = 2 * 1024 * 1024 * 1024
+const BOT_TOKEN_RE = /^\d{5,}:[A-Za-z0-9_-]{20,}$/
 
 interface TgFileMeta {
   file_id: string
@@ -106,8 +107,8 @@ function getEnv(key: string): string {
 function corsHeaders(extra?: Record<string, string>): Headers {
   const headers = new Headers({
     'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Range',
+    'Access-Control-Allow-Methods': 'GET, HEAD, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Range, X-Fylune-Bot-Token',
     'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Accept-Ranges, Content-Disposition',
     'Cross-Origin-Resource-Policy': 'cross-origin',
     'X-Content-Type-Options': 'nosniff',
@@ -165,6 +166,99 @@ function safeAsciiFilename(name: string): string {
   return name.replace(/["\\\r\n]/g, '_').replace(/[^\x20-\x7E]/g, '_') || 'file'
 }
 
+function bytesToBase64Url(bytes: Uint8Array): string {
+  let binary = ''
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i] ?? 0)
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+
+function base64UrlToBytes(input: string): Uint8Array {
+  const clean = input.trim().replace(/-/g, '+').replace(/_/g, '/')
+  const padLen = (4 - (clean.length % 4)) % 4
+  const binary = atob(`${clean}${'='.repeat(padLen)}`)
+  const out = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i++) {
+    out[i] = binary.charCodeAt(i)
+  }
+  return out
+}
+
+async function deriveSealKey(secret: string): Promise<CryptoKey> {
+  const digest = await globalThis.crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(`fylune-seal-v1:${secret}`),
+  )
+  return globalThis.crypto.subtle.importKey('raw', digest, 'AES-GCM', false, [
+    'encrypt',
+    'decrypt',
+  ])
+}
+
+async function sealBotPayload(payload: { t: string; c?: string }): Promise<{
+  sealedToken: string
+  encrypted: boolean
+}> {
+  const jsonBytes = new TextEncoder().encode(JSON.stringify(payload))
+  const secret = getEnv('TELEGRAM_SEAL_SECRET')
+  if (secret && globalThis.crypto?.subtle) {
+    const iv = globalThis.crypto.getRandomValues(new Uint8Array(12))
+    const key = await deriveSealKey(secret)
+    const cipherBuf = await globalThis.crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv },
+      key,
+      jsonBytes,
+    )
+    return {
+      sealedToken: `s1.${bytesToBase64Url(iv)}.${bytesToBase64Url(new Uint8Array(cipherBuf))}`,
+      encrypted: true,
+    }
+  }
+  return {
+    sealedToken: `b1.${bytesToBase64Url(jsonBytes)}`,
+    encrypted: false,
+  }
+}
+
+async function unsealBotPayload(sealed: string): Promise<{ t: string; c?: string } | null> {
+  try {
+    let rawJson = ''
+    if (sealed.startsWith('s1.')) {
+      const secret = getEnv('TELEGRAM_SEAL_SECRET')
+      if (!secret || !globalThis.crypto?.subtle) return null
+      const [, ivPart, cipherPart] = sealed.split('.')
+      if (!ivPart || !cipherPart) return null
+      const iv = new Uint8Array(base64UrlToBytes(ivPart))
+      const cipher = new Uint8Array(base64UrlToBytes(cipherPart))
+      const key = await deriveSealKey(secret)
+      const plainBuf = await globalThis.crypto.subtle.decrypt(
+        { name: 'AES-GCM', iv },
+        key,
+        cipher,
+      )
+      rawJson = new TextDecoder().decode(plainBuf)
+    } else if (sealed.startsWith('b1.')) {
+      rawJson = new TextDecoder().decode(base64UrlToBytes(sealed.slice(3)))
+    } else {
+      return null
+    }
+
+    const parsed = JSON.parse(rawJson) as { t?: unknown; c?: unknown }
+    if (!parsed || typeof parsed.t !== 'string' || !BOT_TOKEN_RE.test(parsed.t.trim())) {
+      return null
+    }
+    return {
+      t: parsed.t.trim(),
+      ...(typeof parsed.c === 'string' && /^(-?\d+|@[a-zA-Z0-9_]{5,})$/.test(parsed.c.trim())
+        ? { c: parsed.c.trim() }
+        : {}),
+    }
+  } catch {
+    return null
+  }
+}
+
 async function callTelegramBot<T>(
   botApiBase: string,
   token: string,
@@ -208,9 +302,10 @@ async function handleMediaRequest(request: Request, isHead: boolean): Promise<Re
     return jsonResponse(400, { ok: false, error: 'Malformed request URL.' }, isHead)
   }
 
-  const token = getEnv('TELEGRAM_BOT_TOKEN')
+  const serverToken = getEnv('TELEGRAM_BOT_TOKEN')
   const cacheChatEnv = getEnv('TELEGRAM_CACHE_CHAT_ID')
   const allowedChatsEnv = getEnv('TELEGRAM_ALLOWED_CHAT_IDS')
+  const sealSecretEnv = getEnv('TELEGRAM_SEAL_SECRET')
   const customBase = getEnv('TELEGRAM_BOT_API_URL').replace(/\/+$/, '')
   const botApiBase = customBase || DEFAULT_BOT_API_BASE
   const maxBytesEnv = Number(getEnv('TELEGRAM_HOSTING_MAX_BYTES'))
@@ -221,13 +316,34 @@ async function handleMediaRequest(request: Request, isHead: boolean): Promise<Re
         ? SELF_HOSTED_BOT_MAX_BYTES
         : OFFICIAL_BOT_MAX_BYTES
 
+  let token = serverToken
+  let dynamicCacheChat = ''
+
+  if (!token) {
+    const sealedParam = url.searchParams.get('bt')?.trim() ?? ''
+    if (sealedParam) {
+      const unsealed = await unsealBotPayload(sealedParam)
+      if (unsealed) {
+        token = unsealed.t
+        dynamicCacheChat = unsealed.c ?? ''
+      }
+    } else {
+      const headerToken = request.headers.get('x-fylune-bot-token')?.trim() ?? ''
+      if (BOT_TOKEN_RE.test(headerToken)) {
+        token = headerToken
+      }
+    }
+  }
+
   if (url.searchParams.get('health') === '1') {
     return jsonResponse(
       200,
       {
         ok: true,
         configured: Boolean(token),
-        hasCacheChat: Boolean(cacheChatEnv),
+        serverConfigured: Boolean(serverToken),
+        hasSealSecret: Boolean(sealSecretEnv),
+        hasCacheChat: Boolean(cacheChatEnv || dynamicCacheChat),
         maxBytes,
         hasCustomBotApi: Boolean(customBase),
       },
@@ -241,7 +357,7 @@ async function handleMediaRequest(request: Request, isHead: boolean): Promise<Re
       {
         ok: false,
         error:
-          'Direct CDN hosting relay is not configured. Set TELEGRAM_BOT_TOKEN in Environment Variables and add that bot as admin of your storage channel/group.',
+          'Direct CDN hosting relay is not configured. Add your Bot Token in Fylune Settings or set TELEGRAM_BOT_TOKEN in Environment Variables.',
       },
       isHead,
     )
@@ -281,7 +397,7 @@ async function handleMediaRequest(request: Request, isHead: boolean): Promise<Re
   }
 
   const msgId = Number(msgIdRaw)
-  const targetCacheChat = cacheChatEnv || chatId
+  const targetCacheChat = cacheChatEnv || dynamicCacheChat || chatId
   let tempForwardMsgId: number | null = null
 
   try {
@@ -430,4 +546,93 @@ export async function GET(request: Request): Promise<Response> {
 
 export async function HEAD(request: Request): Promise<Response> {
   return handleMediaRequest(request, true)
+}
+
+export async function POST(request: Request): Promise<Response> {
+  try {
+    const rawBody = await request.text()
+    if (rawBody.length > 32 * 1024) {
+      return jsonResponse(413, { ok: false, error: 'Request payload too large.' })
+    }
+    const parsed = JSON.parse(rawBody || '{}') as {
+      botToken?: unknown
+      cacheChatId?: unknown
+      checkChatId?: unknown
+    }
+    const rawToken = typeof parsed.botToken === 'string' ? parsed.botToken.trim() : ''
+    if (!BOT_TOKEN_RE.test(rawToken)) {
+      return jsonResponse(400, {
+        ok: false,
+        error: 'Enter a valid Bot Token from @BotFather (e.g. 123456789:AAH...).',
+      })
+    }
+
+    const customBase = getEnv('TELEGRAM_BOT_API_URL').replace(/\/+$/, '')
+    const botApiBase = customBase || DEFAULT_BOT_API_BASE
+
+    const me = await callTelegramBot<{ id: number; username?: string; first_name?: string }>(
+      botApiBase,
+      rawToken,
+      'getMe',
+      {},
+    )
+    if (!me.ok || !me.result) {
+      return jsonResponse(400, {
+        ok: false,
+        error: me.description || 'Telegram rejected this Bot Token.',
+      })
+    }
+
+    let canAccessChat: boolean | null = null
+    let chatAccessError: string | null = null
+    const checkChatId =
+      typeof parsed.checkChatId === 'string' ? parsed.checkChatId.trim() : ''
+
+    if (checkChatId && /^(-?\d+|@[a-zA-Z0-9_]{5,})$/.test(checkChatId)) {
+      const member = await callTelegramBot<{ status?: string }>(
+        botApiBase,
+        rawToken,
+        'getChatMember',
+        { chat_id: checkChatId, user_id: me.result.id },
+      )
+      if (!member.ok || !member.result) {
+        canAccessChat = false
+        chatAccessError =
+          member.description ||
+          'Bot is not a member/admin of the active channel or group yet.'
+      } else {
+        const status = member.result.status ?? ''
+        canAccessChat = status === 'administrator' || status === 'creator' || status === 'member'
+        if (!canAccessChat) {
+          chatAccessError = `Bot membership status is "${status}". Promote it to Administrator.`
+        }
+      }
+    }
+
+    const cacheChatId =
+      typeof parsed.cacheChatId === 'string' &&
+      /^(-?\d+|@[a-zA-Z0-9_]{5,})$/.test(parsed.cacheChatId.trim())
+        ? parsed.cacheChatId.trim()
+        : undefined
+
+    const sealed = await sealBotPayload({
+      t: rawToken,
+      ...(cacheChatId ? { c: cacheChatId } : {}),
+    })
+
+    return jsonResponse(200, {
+      ok: true,
+      bot: {
+        id: me.result.id,
+        username: me.result.username ?? null,
+        firstName: me.result.first_name ?? 'Telegram Bot',
+      },
+      canAccessChat,
+      chatAccessError,
+      sealedToken: sealed.sealedToken,
+      encrypted: sealed.encrypted,
+    })
+  } catch {
+    return jsonResponse(400, { ok: false, error: 'Invalid JSON request body.' })
+  }
 }

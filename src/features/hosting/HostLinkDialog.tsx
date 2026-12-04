@@ -1,11 +1,14 @@
 import * as React from 'react'
 import {
+  Bot,
   Check,
   ChevronDown,
   Code2,
   Copy,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
   FolderArchive,
   Globe,
   Info,
@@ -35,6 +38,7 @@ import {
   checkHostingRelayHealth,
   INLINE_DATA_URI_MAX_BYTES,
   normalizeHostingOrigin,
+  verifyAndSealBotToken,
   type RelayHealthStatus,
 } from '@/lib/files/hosting-utils'
 import {
@@ -121,6 +125,8 @@ export function HostLinkDialog() {
 
   const storageTarget = useAuthStore((s) => s.storageTarget)
   const hostingRelayUrl = useAuthStore((s) => s.hostingRelayUrl)
+  const botToken = useAuthStore((s) => s.botToken)
+  const setBotToken = useAuthStore((s) => s.setBotToken)
 
   const selectedItems = React.useMemo(
     () => items.filter((i) => hostItemIds.includes(i.id)),
@@ -152,6 +158,10 @@ export function HostLinkDialog() {
     null,
   )
   const [generatingUri, setGeneratingUri] = React.useState(false)
+  const [sealedBot, setSealedBot] = React.useState<{ token: string; sealed: string } | null>(null)
+  const [botDraft, setBotDraft] = React.useState('')
+  const [showBotDraft, setShowBotDraft] = React.useState(false)
+  const [savingBot, setSavingBot] = React.useState(false)
 
   const defaultTitle = defaultShareBundleTitle(selectedItems)
   const effectiveTitle =
@@ -160,32 +170,75 @@ export function HostLinkDialog() {
   const dataUri =
     dataUriState && singleItem && dataUriState.itemId === singleItem.id ? dataUriState.uri : null
 
+  const syncRelayAndSeal = React.useCallback(
+    async (tokenOverride?: string) => {
+      const targetToken = (tokenOverride ?? botToken).trim()
+      const status = await checkHostingRelayHealth(hostingRelayUrl, targetToken)
+      setHealth(status)
+      if (!status.serverConfigured && targetToken) {
+        try {
+          const sealed = await verifyAndSealBotToken({
+            botToken: targetToken,
+            baseUrl: hostingRelayUrl,
+          })
+          setSealedBot({ token: targetToken, sealed: sealed.sealedToken })
+        } catch {
+          setSealedBot(null)
+        }
+      } else {
+        setSealedBot(null)
+      }
+      return status
+    },
+    [botToken, hostingRelayUrl],
+  )
+
   const runHealthCheck = React.useCallback(async () => {
     setCheckingHealth(true)
-    const result = await checkHostingRelayHealth(hostingRelayUrl)
-    setHealth(result)
-    setCheckingHealth(false)
-  }, [hostingRelayUrl])
+    try {
+      await syncRelayAndSeal()
+    } finally {
+      setCheckingHealth(false)
+    }
+  }, [syncRelayAndSeal])
 
   React.useEffect(() => {
     if (!isOpen) return
     let cancelled = false
     void (async () => {
-      const result = await checkHostingRelayHealth(hostingRelayUrl)
-      if (!cancelled) {
-        setHealth(result)
+      const status = await checkHostingRelayHealth(hostingRelayUrl, botToken)
+      if (cancelled) return
+      setHealth(status)
+      if (!status.serverConfigured && botToken) {
+        try {
+          const sealed = await verifyAndSealBotToken({
+            botToken,
+            baseUrl: hostingRelayUrl,
+          })
+          if (!cancelled) {
+            setSealedBot({ token: botToken, sealed: sealed.sealedToken })
+          }
+        } catch {
+          if (!cancelled) setSealedBot(null)
+        }
+      } else {
+        setSealedBot(null)
       }
     })()
     return () => {
       cancelled = true
     }
-  }, [hostingRelayUrl, isOpen])
+  }, [botToken, hostingRelayUrl, isOpen])
 
   const isSavedMessages = storageTarget?.kind === 'saved' || storageTarget?.peerId === 'me'
   const chatId = storageTarget && storageTarget.peerId !== 'me' ? String(storageTarget.peerId) : null
   const customRelay =
     hostingRelayUrl.trim() && /^https?:\/\//i.test(hostingRelayUrl.trim())
       ? normalizeHostingOrigin(hostingRelayUrl)
+      : undefined
+  const activeSealedToken =
+    !health?.serverConfigured && botToken && sealedBot?.token === botToken
+      ? sealedBot.sealed
       : undefined
 
   const publicBundle = React.useMemo(() => {
@@ -194,11 +247,12 @@ export function HostLinkDialog() {
       v: 1 as const,
       t: effectiveTitle.trim() || defaultTitle,
       c: chatId,
+      ...(activeSealedToken ? { bt: activeSealedToken } : {}),
       ...(customRelay ? { r: customRelay } : {}),
       d: shareCreatedAt,
       f: sharedFiles,
     }
-  }, [chatId, customRelay, defaultTitle, effectiveTitle, shareCreatedAt, sharedFiles])
+  }, [activeSealedToken, chatId, customRelay, defaultTitle, effectiveTitle, shareCreatedAt, sharedFiles])
 
   const publicShare = React.useMemo(() => {
     if (!publicBundle) return null
@@ -213,10 +267,13 @@ export function HostLinkDialog() {
         item: singleItem,
         target: storageTarget,
         baseUrl: hostingRelayUrl,
+        sealedBotToken: activeSealedToken,
       })
     : null
 
-  const cdnReady = Boolean(chatId && health?.configured && !isSavedMessages)
+  const cdnReady = Boolean(
+    chatId && !isSavedMessages && (health?.serverConfigured || (health?.reachable && activeSealedToken)),
+  )
 
   const isImage = singleItem?.category === 'image'
   const isVideo = singleItem?.category === 'video'
@@ -253,7 +310,43 @@ export function HostLinkDialog() {
 
   const closeDialog = () => {
     setTitleDraft(null)
+    setBotDraft('')
     setHostItemIds([])
+  }
+
+  const handleSaveInlineBotToken = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const clean = botDraft.trim()
+    if (!/^\d{5,}:[A-Za-z0-9_-]{20,}$/.test(clean)) {
+      toast.error('Enter a valid Bot Token from @BotFather.')
+      return
+    }
+    setSavingBot(true)
+    try {
+      const res = await verifyAndSealBotToken({
+        botToken: clean,
+        checkChatId: chatId,
+        baseUrl: hostingRelayUrl,
+      })
+      await setBotToken(clean, res.bot.username ?? res.bot.firstName)
+      setSealedBot({ token: clean, sealed: res.sealedToken })
+      setBotDraft('')
+      const status = await checkHostingRelayHealth(hostingRelayUrl, res.sealedToken)
+      setHealth(status)
+      if (res.canAccessChat === false) {
+        toast.warning(
+          `Saved @${res.bot.username ?? res.bot.firstName} to your account — add it as Administrator in "${storageTarget?.title}" next.`,
+        )
+      } else {
+        toast.success(
+          `Bot @${res.bot.username ?? res.bot.firstName} verified & saved forever to your account`,
+        )
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Unable to verify Bot Token.')
+    } finally {
+      setSavingBot(false)
+    }
   }
 
   const safeNameAttr = singleItem?.name.replace(/"/g, '&quot;') ?? 'file'
@@ -683,12 +776,55 @@ export function HostLinkDialog() {
                               )}
                             </li>
                             <li>
-                              Set <code className="font-mono text-foreground">TELEGRAM_BOT_TOKEN</code>{' '}
-                              in Vercel or your self-hosted Docker / Node <code className="font-mono text-foreground">.env</code>,
-                              so visitors on <code className="font-mono text-foreground">/s/...</code>{' '}
-                              can preview and download files publicly.
+                              Paste your Bot Token below to save it forever to your Telegram account
+                              (no Vercel env edit required), or optionally set{' '}
+                              <code className="font-mono text-foreground">TELEGRAM_BOT_TOKEN</code>{' '}
+                              on your server.
                             </li>
                           </ol>
+
+                          {!isSavedMessages && !botToken && (
+                            <form
+                              onSubmit={(e) => void handleSaveInlineBotToken(e)}
+                              className="flex flex-col gap-2 rounded-lg border border-border bg-background p-2.5 sm:flex-row sm:items-center"
+                            >
+                              <div className="relative flex-1">
+                                <Bot className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                                <Input
+                                  type={showBotDraft ? 'text' : 'password'}
+                                  autoComplete="off"
+                                  placeholder="Paste @BotFather token (saved to account)"
+                                  value={botDraft}
+                                  onChange={(e) => setBotDraft(e.target.value)}
+                                  className="h-8 pl-8 pr-8 font-mono text-[11.5px]"
+                                />
+                                <button
+                                  type="button"
+                                  aria-label={showBotDraft ? 'Hide bot token' : 'Show bot token'}
+                                  onClick={() => setShowBotDraft((s) => !s)}
+                                  className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer"
+                                >
+                                  {showBotDraft ? (
+                                    <EyeOff className="h-3.5 w-3.5" />
+                                  ) : (
+                                    <Eye className="h-3.5 w-3.5" />
+                                  )}
+                                </button>
+                              </div>
+                              <Button
+                                type="submit"
+                                size="sm"
+                                disabled={savingBot || !botDraft.trim()}
+                                className="h-8 shrink-0"
+                              >
+                                {savingBot ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  'Save & Activate'
+                                )}
+                              </Button>
+                            </form>
+                          )}
 
                           <div className="flex flex-wrap items-center gap-2 pt-0.5">
                             {isSavedMessages && (

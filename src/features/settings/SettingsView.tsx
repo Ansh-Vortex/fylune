@@ -1,7 +1,10 @@
 import * as React from 'react'
 import {
+  Bot,
   ChevronsUpDown,
   Database,
+  Eye,
+  EyeOff,
   Globe,
   HardDrive,
   KeyRound,
@@ -55,6 +58,7 @@ import {
 } from '@/lib/files/media-cache'
 import {
   checkHostingRelayHealth,
+  verifyAndSealBotToken,
   type RelayHealthStatus,
 } from '@/lib/files/hosting-utils'
 import { formatBytes, formatExactDateTime, getInitials } from '@/lib/utils'
@@ -69,6 +73,9 @@ export function SettingsView() {
   const storageTarget = useAuthStore((s) => s.storageTarget)
   const hostingRelayUrl = useAuthStore((s) => s.hostingRelayUrl)
   const setHostingRelayUrl = useAuthStore((s) => s.setHostingRelayUrl)
+  const botToken = useAuthStore((s) => s.botToken)
+  const botUsername = useAuthStore((s) => s.botUsername)
+  const setBotToken = useAuthStore((s) => s.setBotToken)
   const connectionState = useAuthStore((s) => s.connectionState)
   const hasPasscode = useAuthStore((s) => s.hasPasscode)
   const autoLockMinutes = useAuthStore((s) => s.autoLockMinutes)
@@ -93,6 +100,10 @@ export function SettingsView() {
   const [relayInput, setRelayInput] = React.useState<string | null>(null)
   const [relayStatus, setRelayStatus] = React.useState<RelayHealthStatus | null>(null)
   const [testingRelay, setTestingRelay] = React.useState(false)
+  const [botInput, setBotInput] = React.useState<string | null>(null)
+  const [showBotToken, setShowBotToken] = React.useState(false)
+  const [savingBot, setSavingBot] = React.useState(false)
+  const [botAccessNote, setBotAccessNote] = React.useState<string | null>(null)
   const [cacheStats, setCacheStats] = React.useState<{ count: number; totalBytes: number } | null>(
     null,
   )
@@ -159,23 +170,86 @@ export function SettingsView() {
   }
 
   const relayDraft = relayInput ?? hostingRelayUrl
+  const botDraft = botInput ?? botToken
 
   const handleSaveRelay = async (e: React.FormEvent) => {
     e.preventDefault()
     setTestingRelay(true)
     try {
       await setHostingRelayUrl(relayDraft)
-      const status = await checkHostingRelayHealth(relayDraft)
+      const status = await checkHostingRelayHealth(relayDraft, botToken)
       setRelayStatus(status)
       if (status.configured) {
-        toast.success('Direct CDN hosting relay verified and saved')
+        toast.success('Direct CDN hosting relay verified and active')
       } else {
-        toast.info('Hosting URL saved. Deploy /api/raw with TELEGRAM_BOT_TOKEN for public CDN URLs.')
+        toast.info('Hosting URL saved. Add your Bot Token below or set TELEGRAM_BOT_TOKEN on server.')
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Unable to verify hosting relay URL.')
     } finally {
       setTestingRelay(false)
+    }
+  }
+
+  const handleSaveBotToken = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const clean = botDraft.trim()
+    if (!clean) return
+    if (!/^\d{5,}:[A-Za-z0-9_-]{20,}$/.test(clean)) {
+      toast.error('Enter a valid Bot Token from @BotFather (e.g. 123456789:AAH...).')
+      return
+    }
+    setSavingBot(true)
+    setBotAccessNote(null)
+    try {
+      const checkChatId =
+        storageTarget && storageTarget.peerId !== 'me' ? String(storageTarget.peerId) : null
+      try {
+        const res = await verifyAndSealBotToken({
+          botToken: clean,
+          checkChatId,
+          baseUrl: relayDraft,
+        })
+        await setBotToken(clean, res.bot.username ?? res.bot.firstName)
+        setBotInput(null)
+        const handleLabel = res.bot.username ? `@${res.bot.username}` : res.bot.firstName
+        if (res.canAccessChat === false) {
+          const msg = `Bot ${handleLabel} saved to your Telegram account — remember to add it as Administrator of "${storageTarget?.title}" for public sharing.`
+          setBotAccessNote(msg)
+          toast.warning(msg)
+        } else {
+          toast.success(`Bot ${handleLabel} verified and saved forever to your Telegram account`)
+        }
+        const status = await checkHostingRelayHealth(relayDraft, clean)
+        setRelayStatus(status)
+      } catch (verifyErr) {
+        const msg = verifyErr instanceof Error ? verifyErr.message : ''
+        // If relay is unreachable locally, still validate syntax and save to Telegram Saved Messages
+        if (msg.toLowerCase().includes('rejected') || msg.toLowerCase().includes('valid bot token')) {
+          throw verifyErr
+        }
+        await setBotToken(clean, botUsername || null)
+        setBotInput(null)
+        toast.success('Bot Token saved forever to your Telegram Saved Messages')
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Unable to save Bot Token.')
+    } finally {
+      setSavingBot(false)
+    }
+  }
+
+  const handleRemoveBotToken = async () => {
+    setSavingBot(true)
+    try {
+      await setBotToken('', null)
+      setBotInput('')
+      setBotAccessNote(null)
+      toast.success('Removed Bot Token from this account')
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Unable to remove Bot Token.')
+    } finally {
+      setSavingBot(false)
     }
   }
 
@@ -321,67 +395,137 @@ export function SettingsView() {
           </div>
         </section>
 
-        {/* Public Media CDN Relay */}
+        {/* Public Media CDN Relay & Account Bot Token */}
         <section className="space-y-4">
           <div className="flex items-center justify-between">
             <h2 className="text-[14px] font-semibold tracking-[-0.01em] text-foreground">
-              Public Media CDN (Optional)
+              Public Sharing &amp; Bot Token
             </h2>
-            {relayStatus && (
+            {(relayStatus?.configured || botToken) && (
               <Badge
                 variant="outline"
-                className={
-                  relayStatus.configured
-                    ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                    : undefined
-                }
+                className="border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
               >
-                {relayStatus.configured ? 'CDN Active' : 'App Links Only'}
+                {botUsername
+                  ? `@${botUsername} · Saved`
+                  : relayStatus?.configured
+                    ? 'CDN Active'
+                    : 'Bot Saved'}
               </Badge>
             )}
           </div>
 
-          <form
-            onSubmit={(e) => void handleSaveRelay(e)}
-            className="space-y-3 rounded-xl border border-border bg-background p-4"
-          >
-            <div className="flex items-start gap-3">
-              <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-indigo-500/20 bg-indigo-500/10 text-indigo-600 dark:text-indigo-400">
-                <Globe className="h-4 w-4" />
+          <div className="divide-y divide-border-subtle rounded-xl border border-border bg-background">
+            <form onSubmit={(e) => void handleSaveBotToken(e)} className="space-y-3 p-4">
+              <div className="flex items-start gap-3">
+                <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-emerald-500/20 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
+                  <Bot className="h-4 w-4" />
+                </div>
+                <div className="min-w-0 flex-1 space-y-1">
+                  <p className="text-[13.5px] font-medium text-foreground">
+                    Telegram Bot Token (@BotFather)
+                  </p>
+                  <p className="text-[12px] leading-relaxed text-muted-foreground">
+                    Save your bot token once directly on the site — it stays synced forever inside
+                    your Telegram <strong className="text-foreground">Saved Messages</strong> across
+                    devices so you don&apos;t need to configure{' '}
+                    <code className="font-mono text-foreground">TELEGRAM_BOT_TOKEN</code> in Vercel.
+                    Make sure this bot is Administrator of your storage Channel or Group.
+                  </p>
+                </div>
               </div>
-              <div className="min-w-0 flex-1 space-y-1">
-                <p className="text-[13.5px] font-medium text-foreground">
-                  Vercel CDN URL (Optional)
-                </p>
-                <p className="text-[12px] leading-relaxed text-muted-foreground">
-                  Leave empty when hosted on Vercel, or enter your deployed Vercel origin here if
-                  testing locally and want public{' '}
-                  <code className="font-mono text-foreground">/cdn/...</code> image and video URLs.
-                </p>
+
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <div className="relative flex-1">
+                  <Input
+                    type={showBotToken ? 'text' : 'password'}
+                    autoComplete="off"
+                    placeholder="123456789:AAHxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                    value={botDraft}
+                    onChange={(e) => setBotInput(e.target.value)}
+                    className="pr-9 font-mono text-[12px]"
+                  />
+                  <button
+                    type="button"
+                    aria-label={showBotToken ? 'Hide bot token' : 'Show bot token'}
+                    onClick={() => setShowBotToken((s) => !s)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer"
+                  >
+                    {showBotToken ? (
+                      <EyeOff className="h-3.5 w-3.5" />
+                    ) : (
+                      <Eye className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <Button
+                    type="submit"
+                    size="sm"
+                    disabled={savingBot || !botDraft.trim()}
+                  >
+                    {savingBot ? 'Verifying…' : 'Save & verify bot'}
+                  </Button>
+                  {botToken && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={savingBot}
+                      onClick={() => void handleRemoveBotToken()}
+                    >
+                      Remove
+                    </Button>
+                  )}
+                </div>
               </div>
-            </div>
 
-            <div className="flex flex-col gap-2 sm:flex-row">
-              <Input
-                type="url"
-                placeholder="https://your-fylune.vercel.app (optional)"
-                value={relayDraft}
-                onChange={(e) => setRelayInput(e.target.value)}
-                className="font-mono text-[12px]"
-              />
-              <Button type="submit" size="sm" disabled={testingRelay} className="shrink-0">
-                <RefreshCw className={`h-3.5 w-3.5 ${testingRelay ? 'animate-spin' : ''}`} />
-                Save &amp; test
-              </Button>
-            </div>
+              {botAccessNote && (
+                <p className="text-[12px] text-amber-600 dark:text-amber-400">{botAccessNote}</p>
+              )}
+            </form>
 
-            {relayStatus && !relayStatus.configured && (
-              <p className="text-[12px] text-muted-foreground">
-                {relayStatus.error ??
-                  'Relay reachable, but TELEGRAM_BOT_TOKEN is not set yet in Vercel Environment Variables.'}
-              </p>
-            )}
-          </form>
+            <form onSubmit={(e) => void handleSaveRelay(e)} className="space-y-3 p-4">
+              <div className="flex items-start gap-3">
+                <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-indigo-500/20 bg-indigo-500/10 text-indigo-600 dark:text-indigo-400">
+                  <Globe className="h-4 w-4" />
+                </div>
+                <div className="min-w-0 flex-1 space-y-1">
+                  <p className="text-[13.5px] font-medium text-foreground">
+                    Custom Hosting Relay URL (Optional)
+                  </p>
+                  <p className="text-[12px] leading-relaxed text-muted-foreground">
+                    Leave blank on Vercel, Docker, or your own public domain. Enter your live origin
+                    if running locally and generating external{' '}
+                    <code className="font-mono text-foreground">/s/...</code> or{' '}
+                    <code className="font-mono text-foreground">/cdn/...</code> links.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <Input
+                  type="url"
+                  placeholder="https://your-fylune.vercel.app (optional)"
+                  value={relayDraft}
+                  onChange={(e) => setRelayInput(e.target.value)}
+                  className="font-mono text-[12px]"
+                />
+                <Button type="submit" size="sm" variant="outline" disabled={testingRelay} className="shrink-0">
+                  <RefreshCw className={`h-3.5 w-3.5 ${testingRelay ? 'animate-spin' : ''}`} />
+                  Save &amp; test
+                </Button>
+              </div>
+
+              {relayStatus && !relayStatus.configured && (
+                <p className="text-[12px] text-muted-foreground">
+                  {relayStatus.error ??
+                    'Relay reachable. Save your Bot Token above (or configure TELEGRAM_BOT_TOKEN on server) to activate public CDN links.'}
+                </p>
+              )}
+            </form>
+          </div>
         </section>
 
         {/* Telegram Session Section */}

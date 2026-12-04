@@ -329,10 +329,14 @@ Fylune ships with [`vercel.json`](vercel.json) configured for SPA routing, `/cdn
 | `VITE_TELEGRAM_API_ID` | Build-time client | Optional | Pre-fills numeric Telegram API ID for private single-user deployments |
 | `VITE_TELEGRAM_API_HASH` | Build-time client | Optional | Pre-fills 32-char Telegram API Hash for private deployments |
 | `VITE_TELEGRAM_TEST_MODE` | Build-time client | Optional | Keep `false` for normal Telegram accounts |
-| `TELEGRAM_BOT_TOKEN` | Server-only (`api/raw.ts`) | For `/cdn/*` | Bot token (Bot must be Admin of your storage channel/group) |
+| `TELEGRAM_BOT_TOKEN` | Server-only (`api/raw.ts`) | Optional | Server fallback Bot token — **not required** if users paste their Bot Token directly inside Fylune Settings/Share UI (saved synced to Telegram Saved Messages) |
+| `TELEGRAM_SEAL_SECRET` | Server-only (`api/raw.ts`) | Optional | Secret key to AES-256-GCM encrypt site-saved Bot Tokens inside `/s/...` and `/cdn/...` URLs |
 | `TELEGRAM_CACHE_CHAT_ID` | Server-only (`api/raw.ts`) | Optional | Separate private log channel so temporary relay forwards stay hidden |
 | `TELEGRAM_BOT_API_URL` | Server-only (`api/raw.ts`) | Optional | Self-hosted Bot API base URL to raise file relay limit from `20 MB` to `2 GB` |
 | `TELEGRAM_ALLOWED_CHAT_IDS` | Server-only (`api/raw.ts`) | Optional | Comma-separated allowlist of permitted chat IDs (`-100...`) |
+
+> [!TIP]
+> **Zero-Env Bot Setup:** You do not need to configure `TELEGRAM_BOT_TOKEN` in Vercel or Docker unless you want a server-wide fixed token. Signed-in users can paste their own `@BotFather` token directly in **Settings → Public Sharing & Bot Token** (or inside the **Share Link** dialog), and it automatically syncs to their Telegram **Saved Messages** (`#fylune_account_v1`) across all devices.
 
 <details>
 <summary><strong>Self-Hosting with Docker or Node.js (VPS / Coolify / Own Domain)</strong></summary>

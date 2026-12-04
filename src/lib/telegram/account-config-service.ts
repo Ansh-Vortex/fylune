@@ -8,6 +8,8 @@ export interface TelegramAccountConfig {
   v: 1
   storageTarget: StorageTarget | null
   hostingRelayUrl: string
+  botToken?: string
+  botUsername?: string
   updatedAt: number
 }
 
@@ -28,6 +30,8 @@ function parseAccountConfig(raw: string): TelegramAccountConfig | null {
         v: 1,
         storageTarget: parsed.storageTarget ?? null,
         hostingRelayUrl: typeof parsed.hostingRelayUrl === 'string' ? parsed.hostingRelayUrl : '',
+        botToken: typeof parsed.botToken === 'string' ? parsed.botToken : '',
+        botUsername: typeof parsed.botUsername === 'string' ? parsed.botUsername : '',
         updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now(),
       }
     }
@@ -122,6 +126,8 @@ export async function loadAccountConfigFromTelegram(): Promise<TelegramAccountCo
 export function saveAccountConfigToTelegram(config: {
   storageTarget: StorageTarget | null
   hostingRelayUrl: string
+  botToken?: string
+  botUsername?: string
 }): Promise<void> {
   const run = accountSaveQueue.then(async () => {
     const client = getActiveTelegramClient()
@@ -131,6 +137,8 @@ export function saveAccountConfigToTelegram(config: {
       v: 1,
       storageTarget: config.storageTarget,
       hostingRelayUrl: config.hostingRelayUrl,
+      ...(config.botToken ? { botToken: config.botToken } : {}),
+      ...(config.botUsername ? { botUsername: config.botUsername } : {}),
       updatedAt: Date.now(),
     }
 

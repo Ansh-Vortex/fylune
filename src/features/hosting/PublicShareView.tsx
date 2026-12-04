@@ -400,7 +400,7 @@ export function PublicShareView({ token, onExitToApp }: PublicShareViewProps) {
   React.useEffect(() => {
     if (!bundle) return
     let active = true
-    void checkHostingRelayHealth(bundle.r).then((status) => {
+    void checkHostingRelayHealth(bundle.r, bundle.bt).then((status) => {
       if (active) setRelayHealth(status)
     })
     return () => {

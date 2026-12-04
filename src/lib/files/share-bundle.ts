@@ -14,6 +14,7 @@ export interface PublicShareBundle {
   v: 1
   t: string
   c: string
+  bt?: string
   r?: string
   d: number
   f: SharedBundleFile[]
@@ -162,6 +163,13 @@ export function decodeShareBundle(token: string): PublicShareBundle | null {
       })
     }
 
+    const bt =
+      typeof parsed.bt === 'string' &&
+      (parsed.bt.startsWith('s1.') || parsed.bt.startsWith('b1.')) &&
+      parsed.bt.length <= 1024
+        ? parsed.bt.trim()
+        : undefined
+
     return {
       v: 1,
       t:
@@ -171,6 +179,7 @@ export function decodeShareBundle(token: string): PublicShareBundle | null {
             ? (files[0]?.n ?? 'Shared File')
             : `${files.length} Shared Files`,
       c: parsed.c,
+      ...(bt ? { bt } : {}),
       ...(typeof parsed.r === 'string' && /^https?:\/\//i.test(parsed.r.trim())
         ? { r: parsed.r.trim().replace(/\/+$/, '') }
         : {}),
@@ -213,5 +222,9 @@ export function buildSharedFileCdnUrl(
 ): string {
   const origin = normalizeHostingOrigin(bundle.r)
   const base = `${origin}/cdn/${encodeURIComponent(bundle.c)}/${file.id}/${encodeURIComponent(file.n)}`
-  return download ? `${base}?download=1` : base
+  const params = new URLSearchParams()
+  if (download) params.set('download', '1')
+  if (bundle.bt) params.set('bt', bundle.bt)
+  const qs = params.toString()
+  return qs ? `${base}?${qs}` : base
 }
