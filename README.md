@@ -54,17 +54,6 @@
 
 ## Showcase
 
-### Official Launch Film (1080p · Complete Feature Tour)
-
-<div align="center">
-  <a href="docs/media/fylune-launch-showcase.mp4">
-    <img src="docs/media/launch-trailer-poster.png" alt="Watch Fylune Official 1080p Launch Film — Complete Live Walkthrough" width="100%" />
-  </a>
-  <p>
-    <a href="docs/media/fylune-launch-showcase.mp4"><strong>Watch Full 1080p Launch Film (MP4 with Audio · Onboarding, Workspace, Viewers, QR Short Links, GoFile Share &amp; Self-Hosting)</strong></a>
-  </p>
-</div>
-
 ### Interactive Video Walkthroughs
 
 <table>
