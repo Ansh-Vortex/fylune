@@ -15,11 +15,11 @@
 </p>
 
 <p>
-  <a href="https://github.com/Ansh-Vortex/fylune/stargazers"><img src="https://img.shields.io/github/stars/Ansh-Vortex/fylune?style=for-the-badge&logo=github&color=18181b" alt="GitHub Stars" /></a>
-  <a href="https://github.com/Ansh-Vortex/fylune/network/members"><img src="https://img.shields.io/github/forks/Ansh-Vortex/fylune?style=for-the-badge&logo=git&color=27272a" alt="GitHub Forks" /></a>
-  <a href="https://github.com/Ansh-Vortex/fylune/issues"><img src="https://img.shields.io/github/issues/Ansh-Vortex/fylune?style=for-the-badge&color=3f3f46" alt="Open Issues" /></a>
-  <a href="https://github.com/Ansh-Vortex/fylune/commits/main"><img src="https://img.shields.io/github/last-commit/Ansh-Vortex/fylune?style=for-the-badge&color=18181b" alt="Last Commit" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/Ansh-Vortex/fylune?style=for-the-badge&color=18181b" alt="MIT License" /></a>
+  <a href="package.json"><img src="https://img.shields.io/badge/Release-v0.1.0-18181b?style=for-the-badge&logo=github&logoColor=white" alt="Release v0.1.0" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-18181b?style=for-the-badge" alt="MIT License" /></a>
+  <a href="docs/ARCHITECTURE.md"><img src="https://img.shields.io/badge/MTProto-Direct_Browser-26A5E4?style=for-the-badge&logo=telegram&logoColor=white" alt="Direct Browser MTProto" /></a>
+  <a href="docs/ARCHITECTURE.md"><img src="https://img.shields.io/badge/Database-Zero_Backend-10B981?style=for-the-badge" alt="Zero Backend Database" /></a>
+  <a href="tsconfig.app.json"><img src="https://img.shields.io/badge/TypeScript-Strict-3178C6?style=for-the-badge&logo=typescript&logoColor=white" alt="TypeScript Strict" /></a>
 </p>
 
 <p>
@@ -36,7 +36,7 @@
   <a href="#quick-start">Quick Start</a> •
   <a href="#deploy-on-vercel">Deploy on Vercel</a> •
   <a href="#star-history">Star History</a> •
-  <a href="#contributing--contributors">Contributing</a>
+  <a href="#security--license">Security &amp; License</a>
 </p>
 
 <br />
@@ -129,12 +129,6 @@
   <img src="https://img.shields.io/badge/Vercel_Serverless-000000?style=for-the-badge&logo=vercel&logoColor=white" alt="Vercel" />
   <img src="https://img.shields.io/badge/pnpm_10-F69220?style=for-the-badge&logo=pnpm&logoColor=white" alt="pnpm" />
   <img src="https://img.shields.io/badge/ESLint_10-4B32C3?style=for-the-badge&logo=eslint&logoColor=white" alt="ESLint" />
-</p>
-
-<p>
-  <img src="https://img.shields.io/github/languages/top/Ansh-Vortex/fylune?style=flat-square&logo=typescript&logoColor=white&color=3178C6" alt="Top Language" />
-  <img src="https://img.shields.io/github/languages/count/Ansh-Vortex/fylune?style=flat-square&color=27272a" alt="Language Count" />
-  <img src="https://img.shields.io/github/repo-size/Ansh-Vortex/fylune?style=flat-square&color=18181b" alt="Repo Size" />
 </p>
 
 </div>
@@ -354,26 +348,16 @@ Fylune ships with [`vercel.json`](vercel.json) configured for SPA routing, `/cdn
 
 <div align="center">
 
-<a href="https://www.star-history.com/#Ansh-Vortex/fylune&Date">
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=Ansh-Vortex/fylune&type=Date&theme=dark" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=Ansh-Vortex/fylune&type=Date" />
-   <img alt="Fylune GitHub Star History Chart" src="https://api.star-history.com/svg?repos=Ansh-Vortex/fylune&type=Date" width="760" />
- </picture>
-</a>
-
-</div>
-
----
-
-## Contributing & Contributors
-
-Contributions, bug reports, and feature PRs are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request and run `pnpm typecheck`, `pnpm lint`, and `pnpm build`.
-
-<div align="center">
-  <a href="https://github.com/Ansh-Vortex/fylune/graphs/contributors">
-    <img src="https://contrib.rocks/image?repo=Ansh-Vortex/fylune" alt="Contributors" />
+<p>
+  <a href="https://www.star-history.com/#Ansh-Vortex/fylune&Date">
+    <img src="https://img.shields.io/badge/View_Live_Star_History-Ansh--Vortex%2Ffylune-F59E0B?style=for-the-badge&logo=github&logoColor=white" alt="View Live Star History on star-history.com" />
   </a>
+</p>
+
+<p>
+  <sub>Live GitHub star timeline populates automatically on <a href="https://www.star-history.com/#Ansh-Vortex/fylune&Date">star-history.com</a> when repository visibility is set to Public.</sub>
+</p>
+
 </div>
 
 ---
