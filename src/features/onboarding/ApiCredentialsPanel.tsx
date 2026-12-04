@@ -59,6 +59,8 @@ export function ApiCredentialsPanel({ credentials, onSave }: ApiCredentialsPanel
         testMode,
       })
       setIsEditing(false)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to save API credentials.')
     } finally {
       setSaving(false)
     }

@@ -100,6 +100,9 @@ export function FileViewerModal() {
       }
     }, 60)
 
+    const blobMime =
+      item?.extension === 'pdf' ? 'application/pdf' : itemMimeType
+
     void downloadDriveItemBytes({
       messageId: itemMessageId,
       onProgress: (done, total) => {
@@ -114,7 +117,7 @@ export function FileViewerModal() {
         window.clearTimeout(spinnerTimer)
         if (controller.signal.aborted) return
         createdObjectUrl = URL.createObjectURL(
-          new Blob([new Uint8Array(bytes)], { type: itemMimeType }),
+          new Blob([new Uint8Array(bytes)], { type: blobMime }),
         )
         setLoaded({ itemId, bytes, objectUrl: createdObjectUrl })
         setErrorState(null)
@@ -134,7 +137,7 @@ export function FileViewerModal() {
         URL.revokeObjectURL(createdObjectUrl)
       }
     }
-  }, [itemId, itemMessageId, itemMimeType, itemSizeBytes])
+  }, [item?.extension, itemId, itemMessageId, itemMimeType, itemSizeBytes])
 
   // Keyboard Prev/Next file navigation (Alt + ArrowLeft / Alt + ArrowRight) without conflicting with VideoPlayer seeking
   React.useEffect(() => {
@@ -199,20 +202,21 @@ export function FileViewerModal() {
     if (!isCurrentLoaded || !loaded) return null
 
     if (item.category === 'video') {
-      return <VideoPlayer src={loaded.objectUrl} title={item.name} />
+      return <VideoPlayer key={item.id} src={loaded.objectUrl} title={item.name} />
     }
 
     if (item.category === 'image') {
-      return <ImageLightbox src={loaded.objectUrl} alt={item.name} />
+      return <ImageLightbox key={item.id} src={loaded.objectUrl} alt={item.name} />
     }
 
     if (item.category === 'audio') {
-      return <AudioPlayer src={loaded.objectUrl} title={item.name} />
+      return <AudioPlayer key={item.id} src={loaded.objectUrl} title={item.name} />
     }
 
     if (item.extension === 'pdf' || item.mimeType === 'application/pdf') {
       return (
         <PdfViewer
+          key={item.id}
           src={loaded.objectUrl}
           title={item.name}
           onDownload={() => void downloadItem(item)}
@@ -223,6 +227,7 @@ export function FileViewerModal() {
     if (isSupportedArchiveItem(item)) {
       return (
         <ArchiveExplorer
+          key={item.id}
           bytes={loaded.bytes}
           fileName={item.name}
           parentId={item.parentId}
@@ -234,6 +239,7 @@ export function FileViewerModal() {
       const decoded = new TextDecoder().decode(loaded.bytes)
       return (
         <TextCodeViewer
+          key={item.id}
           initialText={decoded}
           fileName={item.name}
           canEdit
@@ -260,7 +266,15 @@ export function FileViewerModal() {
   }
 
   return (
-    <Dialog open={item !== null} onOpenChange={(open) => !open && openViewer(null)}>
+    <Dialog
+      open={item !== null}
+      onOpenChange={(open) => {
+        if (!open) {
+          setLoaded(null)
+          openViewer(null)
+        }
+      }}
+    >
       <DialogContent className="max-w-4xl gap-4 p-4 sm:p-5">
         <DialogHeader className="pr-8">
           <div className="flex flex-wrap items-center justify-between gap-2">

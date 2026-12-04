@@ -89,7 +89,12 @@ function openCacheDb(): Promise<IDBDatabase> {
         db.createObjectStore(STORE_NAME, { keyPath: 'key' })
       }
     }
-    req.onsuccess = () => resolve(req.result)
+    req.onsuccess = () => {
+      const db = req.result
+      db.onversionchange = () => db.close()
+      resolve(db)
+    }
+    req.onblocked = () => reject(new Error('Media cache open blocked by another tab'))
     req.onerror = () => reject(req.error ?? new Error('Failed to open media cache DB'))
   })
 }
@@ -100,12 +105,19 @@ async function trimIdbCache(db: IDBDatabase): Promise<void> {
       (resolve, reject) => {
         const tx = db.transaction(STORE_NAME, 'readonly')
         const store = tx.objectStore(STORE_NAME)
-        const req = store.getAll()
-        req.onsuccess = () => {
-          const all = (req.result as IdbMediaRecord[]) ?? []
-          resolve(all.map((r) => ({ key: r.key, size: r.size, accessedAt: r.accessedAt })))
+        const list: Array<{ key: string; size: number; accessedAt: number }> = []
+        const cursorReq = store.openCursor()
+        cursorReq.onsuccess = () => {
+          const cursor = cursorReq.result
+          if (cursor) {
+            const val = cursor.value as IdbMediaRecord
+            list.push({ key: val.key, size: val.size, accessedAt: val.accessedAt })
+            cursor.continue()
+          }
         }
-        req.onerror = () => reject(req.error ?? new Error('Read cache failed'))
+        cursorReq.onerror = () => reject(cursorReq.error ?? new Error('Cursor read failed'))
+        tx.oncomplete = () => resolve(list)
+        tx.onabort = () => reject(tx.error ?? new Error('Cursor aborted'))
       },
     )
 
@@ -155,9 +167,14 @@ export async function getCachedMediaBytes(key: string): Promise<Uint8Array | nul
     const bytes = new Uint8Array(record.buffer)
     setMemoryMediaCache(key, bytes)
 
-    // Update access timestamp lazily
-    const tx = db.transaction(STORE_NAME, 'readwrite')
-    tx.objectStore(STORE_NAME).put({ ...record, accessedAt: Date.now() })
+    // Update access timestamp and await commit before closing db
+    await new Promise<void>((resolve) => {
+      const tx = db!.transaction(STORE_NAME, 'readwrite')
+      tx.objectStore(STORE_NAME).put({ ...record, accessedAt: Date.now() })
+      tx.oncomplete = () => resolve()
+      tx.onabort = () => resolve()
+      tx.onerror = () => resolve()
+    })
 
     return bytes
   } catch {
@@ -185,9 +202,10 @@ export async function putCachedMediaBytes(key: string, bytes: Uint8Array): Promi
         size: bytes.byteLength,
         accessedAt: Date.now(),
       }
-      const req = tx.objectStore(STORE_NAME).put(record)
-      req.onsuccess = () => resolve()
-      req.onerror = () => reject(req.error ?? new Error('Failed to store cached media'))
+      tx.objectStore(STORE_NAME).put(record)
+      tx.oncomplete = () => resolve()
+      tx.onabort = () => reject(tx.error ?? new Error('Media cache transaction aborted'))
+      tx.onerror = () => reject(tx.error ?? new Error('Failed to store cached media'))
     })
     await trimIdbCache(db)
   } catch {
@@ -219,16 +237,24 @@ export async function getMediaCacheStats(): Promise<{ count: number; totalBytes:
   let db: IDBDatabase | null = null
   try {
     db = await openCacheDb()
-    const records = await new Promise<IdbMediaRecord[]>((resolve, reject) => {
+    return await new Promise<{ count: number; totalBytes: number }>((resolve, reject) => {
       const tx = db!.transaction(STORE_NAME, 'readonly')
-      const req = tx.objectStore(STORE_NAME).getAll()
-      req.onsuccess = () => resolve((req.result as IdbMediaRecord[]) ?? [])
-      req.onerror = () => reject(req.error ?? new Error('Read cache stats failed'))
+      let count = 0
+      let totalBytes = 0
+      const cursorReq = tx.objectStore(STORE_NAME).openCursor()
+      cursorReq.onsuccess = () => {
+        const cursor = cursorReq.result
+        if (cursor) {
+          const val = cursor.value as IdbMediaRecord
+          count += 1
+          totalBytes += val.size || 0
+          cursor.continue()
+        }
+      }
+      cursorReq.onerror = () => reject(cursorReq.error ?? new Error('Cursor failed'))
+      tx.oncomplete = () => resolve({ count, totalBytes })
+      tx.onabort = () => reject(tx.error ?? new Error('Cursor aborted'))
     })
-    return {
-      count: records.length,
-      totalBytes: records.reduce((sum, r) => sum + (r.size || 0), 0),
-    }
   } catch {
     return {
       count: memoryCache.size,

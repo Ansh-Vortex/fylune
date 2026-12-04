@@ -24,9 +24,16 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const [systemTheme, setSystemTheme] = React.useState<'light' | 'dark'>(getSystemTheme)
 
   React.useEffect(() => {
-    void idbVault.get('theme').then((saved) => {
-      if (saved) setThemeState(saved)
-    })
+    let active = true
+    void idbVault
+      .get('theme')
+      .then((saved) => {
+        if (active && saved) setThemeState(saved)
+      })
+      .catch(() => undefined)
+    return () => {
+      active = false
+    }
   }, [])
 
   React.useEffect(() => {
@@ -51,7 +58,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     } catch {
       // Ignore storage write errors
     }
-    void idbVault.set('theme', next)
+    void idbVault.set('theme', next).catch(() => undefined)
   }, [])
 
   const value = React.useMemo(

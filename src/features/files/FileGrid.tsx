@@ -46,6 +46,7 @@ export function FileGrid({ items }: FileGridProps) {
   const selectedIds = useWorkspaceStore((s) => s.selectedIds)
   const clipboard = useWorkspaceStore((s) => s.clipboard)
   const toggleSelect = useWorkspaceStore((s) => s.toggleSelect)
+  const selectRange = useWorkspaceStore((s) => s.selectRange)
   const selectOnly = useWorkspaceStore((s) => s.selectOnly)
   const openFolder = useWorkspaceStore((s) => s.openFolder)
   const openViewer = useWorkspaceStore((s) => s.openViewer)
@@ -53,6 +54,7 @@ export function FileGrid({ items }: FileGridProps) {
   const moveItems = useWorkspaceStore((s) => s.moveItems)
 
   const [dropTargetId, setDropTargetId] = React.useState<string | null>(null)
+  const allIds = React.useMemo(() => items.map((item) => item.id), [items])
 
   const openItem = (item: DriveItem) => {
     if (item.category === 'folder' && !item.trashed) {
@@ -89,7 +91,13 @@ export function FileGrid({ items }: FileGridProps) {
                   e.dataTransfer.dropEffect = 'move'
                   if (dropTargetId !== item.id) setDropTargetId(item.id)
                 }}
-                onDragLeave={() => {
+                onDragLeave={(e) => {
+                  if (
+                    e.relatedTarget instanceof Node &&
+                    e.currentTarget.contains(e.relatedTarget)
+                  ) {
+                    return
+                  }
                   if (dropTargetId === item.id) setDropTargetId(null)
                 }}
                 onDrop={(e) => {
@@ -103,7 +111,10 @@ export function FileGrid({ items }: FileGridProps) {
                   }
                 }}
                 onClick={(e) => {
-                  if (e.metaKey || e.ctrlKey || e.shiftKey) {
+                  if (e.shiftKey) {
+                    e.preventDefault()
+                    selectRange(allIds, item.id, e.metaKey || e.ctrlKey)
+                  } else if (e.metaKey || e.ctrlKey) {
                     toggleSelect(item.id)
                   } else {
                     selectOnly(item.id)
@@ -111,6 +122,7 @@ export function FileGrid({ items }: FileGridProps) {
                   }
                 }}
                 onKeyDown={(e) => {
+                  if (e.target !== e.currentTarget) return
                   if (e.key === 'Enter') {
                     e.preventDefault()
                     openItem(item)

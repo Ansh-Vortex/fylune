@@ -44,6 +44,7 @@ export function FileTable({ items }: FileTableProps) {
   const clipboard = useWorkspaceStore((s) => s.clipboard)
 
   const toggleSelect = useWorkspaceStore((s) => s.toggleSelect)
+  const selectRange = useWorkspaceStore((s) => s.selectRange)
   const selectOnly = useWorkspaceStore((s) => s.selectOnly)
   const selectAll = useWorkspaceStore((s) => s.selectAll)
   const clearSelection = useWorkspaceStore((s) => s.clearSelection)
@@ -167,7 +168,13 @@ export function FileTable({ items }: FileTableProps) {
                       e.dataTransfer.dropEffect = 'move'
                       if (dropTargetId !== item.id) setDropTargetId(item.id)
                     }}
-                    onDragLeave={() => {
+                    onDragLeave={(e) => {
+                      if (
+                        e.relatedTarget instanceof Node &&
+                        e.currentTarget.contains(e.relatedTarget)
+                      ) {
+                        return
+                      }
                       if (dropTargetId === item.id) setDropTargetId(null)
                     }}
                     onDrop={(e) => {
@@ -181,7 +188,10 @@ export function FileTable({ items }: FileTableProps) {
                       }
                     }}
                     onClick={(e) => {
-                      if (e.metaKey || e.ctrlKey || e.shiftKey) {
+                      if (e.shiftKey) {
+                        e.preventDefault()
+                        selectRange(allIds, item.id, e.metaKey || e.ctrlKey)
+                      } else if (e.metaKey || e.ctrlKey) {
                         toggleSelect(item.id)
                       } else {
                         selectOnly(item.id)
@@ -189,6 +199,7 @@ export function FileTable({ items }: FileTableProps) {
                       }
                     }}
                     onKeyDown={(e) => {
+                      if (e.target !== e.currentTarget) return
                       if (e.key === 'Enter') {
                         e.preventDefault()
                         openItem(item)

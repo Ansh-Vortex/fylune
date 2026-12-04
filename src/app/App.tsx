@@ -49,7 +49,7 @@ function OfflineRecoveryScreen() {
             'A local session exists in IndexedDB, but Telegram servers could not be reached.'}
         </p>
         <div className="mt-5 flex flex-col gap-2">
-          <Button type="button" onClick={() => void bootstrap()}>
+          <Button type="button" onClick={() => void bootstrap().catch(() => undefined)}>
             <RefreshCw className="h-3.5 w-3.5" />
             Retry connection
           </Button>
@@ -57,7 +57,7 @@ function OfflineRecoveryScreen() {
             type="button"
             variant="outline"
             disabled={isBusy}
-            onClick={() => void disconnect({ revokeRemote: false })}
+            onClick={() => void disconnect({ revokeRemote: false }).catch(() => undefined)}
           >
             <LogOut className="h-3.5 w-3.5" />
             Clear local session
@@ -73,7 +73,7 @@ function AppRouter() {
   const bootstrap = useAuthStore((s) => s.bootstrap)
 
   React.useEffect(() => {
-    void bootstrap()
+    void bootstrap().catch(() => undefined)
   }, [bootstrap])
 
   return (

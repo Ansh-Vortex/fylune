@@ -332,10 +332,14 @@ export function FileDetailsPanel() {
                         <button
                           type="button"
                           aria-label="Copy SHA-256 hash"
-                          onClick={() => {
-                            void navigator.clipboard.writeText(activeChecksum)
-                            setCopiedHash(true)
-                            window.setTimeout(() => setCopiedHash(false), 1500)
+                          onClick={async () => {
+                            try {
+                              await navigator.clipboard.writeText(activeChecksum)
+                              setCopiedHash(true)
+                              window.setTimeout(() => setCopiedHash(false), 1500)
+                            } catch {
+                              toast.error('Clipboard permission unavailable')
+                            }
                           }}
                           className="shrink-0 text-muted-foreground hover:text-foreground cursor-pointer"
                         >

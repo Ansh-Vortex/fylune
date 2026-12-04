@@ -162,15 +162,20 @@ export function SettingsView() {
 
   const handleSaveRelay = async (e: React.FormEvent) => {
     e.preventDefault()
-    await setHostingRelayUrl(relayDraft)
     setTestingRelay(true)
-    const status = await checkHostingRelayHealth(relayDraft)
-    setRelayStatus(status)
-    setTestingRelay(false)
-    if (status.configured) {
-      toast.success('Direct CDN hosting relay verified and saved')
-    } else {
-      toast.info('Hosting URL saved. Deploy /api/raw with TELEGRAM_BOT_TOKEN for public CDN URLs.')
+    try {
+      await setHostingRelayUrl(relayDraft)
+      const status = await checkHostingRelayHealth(relayDraft)
+      setRelayStatus(status)
+      if (status.configured) {
+        toast.success('Direct CDN hosting relay verified and saved')
+      } else {
+        toast.info('Hosting URL saved. Deploy /api/raw with TELEGRAM_BOT_TOKEN for public CDN URLs.')
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Unable to verify hosting relay URL.')
+    } finally {
+      setTestingRelay(false)
     }
   }
 
@@ -428,12 +433,18 @@ export function SettingsView() {
                     </AlertDialogDescription>
                   </AlertDialogHeader>
                   <AlertDialogFooter>
-                    <AlertDialogCancel>Cancel</AlertDialogCancel>
+                    <AlertDialogCancel disabled={isBusy}>Cancel</AlertDialogCancel>
                     <AlertDialogAction
-                      onClick={async () => {
-                        await disconnect({ revokeRemote: true, clearCredentials: false })
-                        resetWorkspace()
-                        toast.success('Telegram session revoked')
+                      disabled={isBusy}
+                      onClick={async (e) => {
+                        e.preventDefault()
+                        try {
+                          await disconnect({ revokeRemote: true, clearCredentials: false })
+                          resetWorkspace()
+                          toast.success('Telegram session revoked')
+                        } catch (err) {
+                          toast.error(err instanceof Error ? err.message : 'Unable to disconnect session.')
+                        }
                       }}
                       className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
                     >
@@ -689,12 +700,18 @@ export function SettingsView() {
                   </AlertDialogDescription>
                 </AlertDialogHeader>
                 <AlertDialogFooter>
-                  <AlertDialogCancel>Cancel</AlertDialogCancel>
+                  <AlertDialogCancel disabled={isBusy}>Cancel</AlertDialogCancel>
                   <AlertDialogAction
-                    onClick={async () => {
-                      await disconnect({ revokeRemote: true, clearCredentials: true })
-                      resetWorkspace()
-                      toast.success('All local session data wiped')
+                    disabled={isBusy}
+                    onClick={async (e) => {
+                      e.preventDefault()
+                      try {
+                        await disconnect({ revokeRemote: true, clearCredentials: true })
+                        resetWorkspace()
+                        toast.success('All local session data wiped')
+                      } catch (err) {
+                        toast.error(err instanceof Error ? err.message : 'Unable to wipe local data.')
+                      }
                     }}
                     className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
                   >
@@ -709,7 +726,16 @@ export function SettingsView() {
 
       <SetPasscodeDialog open={setPasscodeOpen} onOpenChange={setSetPasscodeOpen} />
 
-      <Dialog open={removePasscodeOpen} onOpenChange={setRemovePasscodeOpen}>
+      <Dialog
+        open={removePasscodeOpen}
+        onOpenChange={(open) => {
+          setRemovePasscodeOpen(open)
+          if (!open) {
+            setCurrentPasscode('')
+            setRemoveError(null)
+          }
+        }}
+      >
         <DialogContent className="max-w-sm">
           <DialogHeader>
             <DialogTitle>Remove lock passcode</DialogTitle>
@@ -735,7 +761,11 @@ export function SettingsView() {
               <Button
                 type="button"
                 variant="outline"
-                onClick={() => setRemovePasscodeOpen(false)}
+                onClick={() => {
+                  setRemovePasscodeOpen(false)
+                  setCurrentPasscode('')
+                  setRemoveError(null)
+                }}
               >
                 Cancel
               </Button>

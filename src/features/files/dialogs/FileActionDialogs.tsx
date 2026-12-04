@@ -316,7 +316,14 @@ function MoveItemsDialog() {
         </div>
 
         <DialogFooter>
-          <Button type="button" variant="outline" onClick={() => setMoveItemIds([])}>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => {
+              setDestination(null)
+              setMoveItemIds([])
+            }}
+          >
             Cancel
           </Button>
           <Button type="button" onClick={handleSubmit} disabled={busy}>
@@ -423,7 +430,14 @@ function CompressArchiveDialog() {
           </div>
 
           <DialogFooter className="pt-2">
-            <Button type="button" variant="outline" onClick={() => setCompressItemIds([])}>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                setArchiveDraft(null)
+                setCompressItemIds([])
+              }}
+            >
               Cancel
             </Button>
             <Button type="submit" disabled={busy || !effectiveName.trim()}>
@@ -443,7 +457,8 @@ function DeletePermanentDialog() {
   const deletePermanently = useWorkspaceStore((s) => s.deletePermanently)
   const [busy, setBusy] = React.useState(false)
 
-  const handleConfirm = async () => {
+  const handleConfirm = async (e: React.MouseEvent) => {
+    e.preventDefault()
     setBusy(true)
     try {
       await deletePermanently(deletePermanentIds)

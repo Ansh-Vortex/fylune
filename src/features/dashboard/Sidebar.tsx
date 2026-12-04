@@ -65,6 +65,7 @@ export function Sidebar({
   const storageTarget = useAuthStore((s) => s.storageTarget)
   const activeSection = useWorkspaceStore((s) => s.activeSection)
   const setSection = useWorkspaceStore((s) => s.setSection)
+  const setMobileNavOpen = useWorkspaceStore((s) => s.setMobileNavOpen)
   const setNewFolderOpen = useWorkspaceStore((s) => s.setNewFolderOpen)
   const setNewTextFileOpen = useWorkspaceStore((s) => s.setNewTextFileOpen)
   const setTargetPickerOpen = useWorkspaceStore((s) => s.setTargetPickerOpen)
@@ -195,8 +196,10 @@ export function Sidebar({
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start" className="w-52">
             <DropdownMenuItem
+              disabled={!storageTarget}
               onSelect={() => {
                 setSection('files')
+                setMobileNavOpen(false)
                 window.setTimeout(() => document.getElementById('fylune-upload-files')?.click(), 40)
               }}
             >
@@ -204,8 +207,10 @@ export function Sidebar({
               Upload files
             </DropdownMenuItem>
             <DropdownMenuItem
+              disabled={!storageTarget}
               onSelect={() => {
                 setSection('files')
+                setMobileNavOpen(false)
                 window.setTimeout(() => document.getElementById('fylune-upload-folder')?.click(), 40)
               }}
             >
@@ -214,16 +219,20 @@ export function Sidebar({
             </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem
+              disabled={!storageTarget}
               onSelect={() => {
-                window.setTimeout(() => setNewFolderOpen(true), 16)
+                setMobileNavOpen(false)
+                window.setTimeout(() => setNewFolderOpen(true), 20)
               }}
             >
               <FolderPlus />
               New folder
             </DropdownMenuItem>
             <DropdownMenuItem
+              disabled={!storageTarget}
               onSelect={() => {
-                window.setTimeout(() => setNewTextFileOpen(true), 16)
+                setMobileNavOpen(false)
+                window.setTimeout(() => setNewTextFileOpen(true), 20)
               }}
             >
               <FilePlus2 />
@@ -254,7 +263,10 @@ export function Sidebar({
         <div className="mx-3 mb-2">
           <button
             type="button"
-            onClick={() => setTargetPickerOpen(true)}
+            onClick={() => {
+              setMobileNavOpen(false)
+              setTargetPickerOpen(true)
+            }}
             className="flex w-full items-center justify-between gap-2 rounded-lg border border-border bg-background px-2.5 py-2 text-left shadow-2xs transition-colors hover:border-primary/40 hover:bg-accent/50 cursor-pointer"
           >
             <div className="flex min-w-0 items-center gap-2">

@@ -73,6 +73,8 @@ export function DashboardLayout() {
   const autoLockMinutes = useAuthStore((s) => s.autoLockMinutes)
   const lockApp = useAuthStore((s) => s.lockApp)
   const items = useWorkspaceStore((s) => s.items)
+  const isLoading = useWorkspaceStore((s) => s.isLoading)
+  const lastSyncedAt = useWorkspaceStore((s) => s.lastSyncedAt)
   const openViewer = useWorkspaceStore((s) => s.openViewer)
   const downloadItem = useWorkspaceStore((s) => s.downloadItem)
 
@@ -84,9 +86,10 @@ export function DashboardLayout() {
     done: boolean
   } | null>(() => {
     const h = window.location.hash
-    return h.startsWith('#dl=') ? { fileName: 'Preparing download…', done: false } : null
+    return /^#dl=([^&]+)$/.test(h) ? { fileName: 'Preparing download…', done: false } : null
   })
   const handledHashRef = React.useRef<string | null>(null)
+  const dismissedDlRef = React.useRef(false)
 
   // Initial sync once a storage target is configured
   React.useEffect(() => {
@@ -99,32 +102,63 @@ export function DashboardLayout() {
   React.useEffect(() => {
     const processHash = () => {
       const rawHash = window.location.hash
-      if (!rawHash || items.length === 0 || handledHashRef.current === rawHash) return
+      if (!rawHash || handledHashRef.current === rawHash) return
 
       const openMatch = /^#open=([^&]+)$/.exec(rawHash)
       const dlMatch = /^#dl=([^&]+)$/.exec(rawHash)
-      const targetId = decodeURIComponent(openMatch?.[1] ?? dlMatch?.[1] ?? '')
+      if (!openMatch && !dlMatch) return
+
+      let targetId = ''
+      try {
+        targetId = decodeURIComponent(openMatch?.[1] ?? dlMatch?.[1] ?? '')
+      } catch {
+        handledHashRef.current = rawHash
+        window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`)
+        setHeadlessDownload(null)
+        return
+      }
       if (!targetId) return
 
       const matched = items.find((i) => i.id === targetId)
-      if (!matched) return
+      if (!matched) {
+        if (lastSyncedAt !== null && !isLoading) {
+          handledHashRef.current = rawHash
+          window.history.replaceState(
+            null,
+            '',
+            `${window.location.pathname}${window.location.search}`,
+          )
+          setHeadlessDownload(null)
+          toast.error('Shared file could not be found in this Telegram drive.')
+        }
+        return
+      }
 
       handledHashRef.current = rawHash
       window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`)
       if (dlMatch) {
+        dismissedDlRef.current = false
         setHeadlessDownload({ fileName: matched.name, done: false })
-        void downloadItem(matched).finally(() => {
-          setHeadlessDownload({ fileName: matched.name, done: true })
+        void downloadItem(matched).then((ok) => {
+          if (dismissedDlRef.current) return
+          if (ok) {
+            setHeadlessDownload({ fileName: matched.name, done: true })
+          } else {
+            setHeadlessDownload(null)
+          }
         })
       } else {
         openViewer(matched.id)
       }
     }
 
-    processHash()
+    const timer = window.setTimeout(processHash, 0)
     window.addEventListener('hashchange', processHash)
-    return () => window.removeEventListener('hashchange', processHash)
-  }, [downloadItem, items, openViewer])
+    return () => {
+      window.clearTimeout(timer)
+      window.removeEventListener('hashchange', processHash)
+    }
+  }, [downloadItem, isLoading, items, lastSyncedAt, openViewer])
 
   // Watchdog preventing Radix overlay pointer-events body lock from ever freezing the UI
   React.useEffect(() => {
@@ -169,8 +203,13 @@ export function DashboardLayout() {
         toggleSidebarCollapsed()
       } else if (
         e.key === '?' &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
         document.activeElement?.tagName !== 'INPUT' &&
-        document.activeElement?.tagName !== 'TEXTAREA'
+        document.activeElement?.tagName !== 'TEXTAREA' &&
+        document.activeElement?.tagName !== 'SELECT' &&
+        !(document.activeElement instanceof HTMLElement && document.activeElement.isContentEditable)
       ) {
         e.preventDefault()
         setShortcutsOpen((prev) => !prev)
@@ -196,11 +235,13 @@ export function DashboardLayout() {
 
     resetTimer()
     const events: Array<keyof WindowEventMap> = ['pointerdown', 'keydown', 'scroll']
-    events.forEach((evt) => window.addEventListener(evt, resetTimer, { passive: true }))
+    events.forEach((evt) =>
+      window.addEventListener(evt, resetTimer, { passive: true, capture: true }),
+    )
 
     return () => {
       if (timer !== null) window.clearTimeout(timer)
-      events.forEach((evt) => window.removeEventListener(evt, resetTimer))
+      events.forEach((evt) => window.removeEventListener(evt, resetTimer, { capture: true }))
     }
   }, [autoLockMinutes, lockApp])
 
@@ -350,7 +391,10 @@ export function DashboardLayout() {
               type="button"
               variant="outline"
               size="sm"
-              onClick={() => setHeadlessDownload(null)}
+              onClick={() => {
+                dismissedDlRef.current = true
+                setHeadlessDownload(null)
+              }}
             >
               Open Drive
             </Button>

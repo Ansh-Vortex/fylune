@@ -21,7 +21,7 @@ export function mapTelegramError(err: unknown): MappedTelegramError {
   if (err instanceof DOMException && err.name === 'AbortError') {
     return {
       code: 'ABORTED',
-      message: 'Authorization was cancelled.',
+      message: 'Operation was cancelled.',
       isSessionInvalid: false,
       needsPassword: false,
     }
@@ -133,10 +133,10 @@ export function mapTelegramError(err: unknown): MappedTelegramError {
 
   if (err instanceof Error) {
     const msg = err.message.toLowerCase()
-    if (msg.includes('abort') || msg.includes('cancel')) {
+    if (err.name === 'AbortError' || msg === 'aborted' || msg.includes('cancelled')) {
       return {
         code: 'ABORTED',
-        message: 'Authorization was cancelled.',
+        message: 'Operation was cancelled.',
         isSessionInvalid: false,
         needsPassword: false,
       }

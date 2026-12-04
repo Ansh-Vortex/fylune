@@ -80,10 +80,22 @@ export const useTransferStore = create<TransferState>((set, get) => {
         startedAt: Date.now(),
         abortController: controller,
       }
-      set((state) => ({
-        tasks: [task, ...state.tasks].slice(0, 40),
-        drawerOpen: true,
-      }))
+      set((state) => {
+        const nextTasks = [task, ...state.tasks]
+        if (nextTasks.length > 40) {
+          const evicted = nextTasks.slice(40)
+          for (const stale of evicted) {
+            clearTimer(stale.id)
+            if (stale.status === 'active' || stale.status === 'queued') {
+              stale.abortController.abort()
+            }
+          }
+        }
+        return {
+          tasks: nextTasks.slice(0, 40),
+          drawerOpen: true,
+        }
+      })
       return { id, signal: controller.signal }
     },
 

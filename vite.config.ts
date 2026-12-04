@@ -6,7 +6,11 @@ import { fileURLToPath } from 'node:url'
 import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import { defineConfig, loadEnv, type Plugin } from 'vite'
-import { GET as handleRawGet, OPTIONS as handleRawOptions } from './api/raw.ts'
+import {
+  GET as handleRawGet,
+  HEAD as handleRawHead,
+  OPTIONS as handleRawOptions,
+} from './api/raw.ts'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -25,27 +29,45 @@ function createCdnRelayPlugin(): Plugin {
     if (env.TELEGRAM_BOT_API_URL && !process.env.TELEGRAM_BOT_API_URL) {
       process.env.TELEGRAM_BOT_API_URL = env.TELEGRAM_BOT_API_URL
     }
+    if (env.TELEGRAM_ALLOWED_CHAT_IDS && !process.env.TELEGRAM_ALLOWED_CHAT_IDS) {
+      process.env.TELEGRAM_ALLOWED_CHAT_IDS = env.TELEGRAM_ALLOWED_CHAT_IDS
+    }
 
     middlewares.use((req, res, next) => {
       const rawUrl = req.url ?? '/'
-      const parsed = new URL(rawUrl, `http://${req.headers.host || 'localhost'}`)
       let targetUrl: URL | null = null
 
-      if (parsed.pathname === '/api/raw') {
-        targetUrl = parsed
-      } else if (parsed.pathname.startsWith('/cdn/')) {
-        const parts = parsed.pathname.slice('/cdn/'.length).split('/')
-        if (parts.length >= 3 && parts[0] && parts[1]) {
-          targetUrl = new URL('/api/raw', parsed.origin)
-          parsed.searchParams.forEach((v, k) => targetUrl?.searchParams.set(k, v))
-          targetUrl.searchParams.set('chat_id', decodeURIComponent(parts[0]))
-          targetUrl.searchParams.set('msg_id', decodeURIComponent(parts[1]))
-          targetUrl.searchParams.set('name', decodeURIComponent(parts.slice(2).join('/')))
+      try {
+        const parsed = new URL(rawUrl, `http://${req.headers.host || 'localhost'}`)
+        if (parsed.pathname === '/api/raw') {
+          targetUrl = parsed
+        } else if (parsed.pathname.startsWith('/cdn/')) {
+          const parts = parsed.pathname.slice('/cdn/'.length).split('/')
+          if (parts.length >= 3 && parts[0] && parts[1]) {
+            targetUrl = new URL('/api/raw', parsed.origin)
+            parsed.searchParams.forEach((v, k) => targetUrl?.searchParams.set(k, v))
+            targetUrl.searchParams.set('chat_id', decodeURIComponent(parts[0]))
+            targetUrl.searchParams.set('msg_id', decodeURIComponent(parts[1]))
+            targetUrl.searchParams.set('name', decodeURIComponent(parts.slice(2).join('/')))
+          }
         }
+      } catch {
+        res.statusCode = 400
+        res.setHeader('Content-Type', 'application/json')
+        res.end(JSON.stringify({ ok: false, error: 'Malformed URL or percent-encoding.' }))
+        return
       }
 
       if (!targetUrl) {
         next()
+        return
+      }
+
+      if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') {
+        res.statusCode = 405
+        res.setHeader('Allow', 'GET, HEAD, OPTIONS')
+        res.setHeader('Content-Type', 'application/json')
+        res.end(JSON.stringify({ ok: false, error: 'Method Not Allowed' }))
         return
       }
 
@@ -57,17 +79,20 @@ function createCdnRelayPlugin(): Plugin {
             else if (Array.isArray(v)) headers.set(k, v.join(', '))
           }
 
+          const webReq = new Request(targetUrl.toString(), { method: req.method, headers })
           const webResponse =
             req.method === 'OPTIONS'
               ? handleRawOptions()
-              : await handleRawGet(new Request(targetUrl.toString(), { method: req.method, headers }))
+              : req.method === 'HEAD'
+                ? await handleRawHead(webReq)
+                : await handleRawGet(webReq)
 
           res.statusCode = webResponse.status
           webResponse.headers.forEach((value, key) => {
             res.setHeader(key, value)
           })
 
-          if (!webResponse.body) {
+          if (req.method === 'HEAD' || !webResponse.body) {
             res.end()
             return
           }
@@ -75,19 +100,27 @@ function createCdnRelayPlugin(): Plugin {
           const nodeStream = Readable.fromWeb(
             webResponse.body as unknown as NodeWebReadableStream,
           )
-          nodeStream.on('error', () => {
-            if (!res.writableEnded) res.end()
+          const onClose = () => {
+            nodeStream.destroy()
+          }
+          res.on('close', onClose)
+          res.on('error', () => {
+            nodeStream.destroy()
+          })
+          nodeStream.on('error', (streamErr) => {
+            res.off('close', onClose)
+            if (!res.destroyed) {
+              res.destroy(streamErr instanceof Error ? streamErr : undefined)
+            }
+          })
+          nodeStream.on('end', () => {
+            res.off('close', onClose)
           })
           nodeStream.pipe(res)
-        } catch (err) {
+        } catch {
           res.statusCode = 500
           res.setHeader('Content-Type', 'application/json')
-          res.end(
-            JSON.stringify({
-              ok: false,
-              error: err instanceof Error ? err.message : 'Local CDN relay error',
-            }),
-          )
+          res.end(JSON.stringify({ ok: false, error: 'Local CDN relay error' }))
         }
       })()
     })

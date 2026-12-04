@@ -15,8 +15,10 @@ export interface TelegramProfile {
 }
 
 let activeAvatarObjectUrl: string | null = null
+let avatarGeneration = 0
 
 export function revokeCachedAvatarUrl(): void {
+  avatarGeneration += 1
   if (activeAvatarObjectUrl) {
     URL.revokeObjectURL(activeAvatarObjectUrl)
     activeAvatarObjectUrl = null
@@ -27,23 +29,34 @@ export async function buildTelegramProfile(
   client: TelegramClient,
   user: User,
 ): Promise<TelegramProfile> {
+  const generation = ++avatarGeneration
   let avatarUrl: string | null = null
 
   if (user.photo) {
     try {
       const bytes = await client.downloadAsBuffer(user.photo.small)
       if (bytes.byteLength > 0) {
-        revokeCachedAvatarUrl()
         const blob = new Blob([new Uint8Array(bytes)], { type: 'image/jpeg' })
-        avatarUrl = URL.createObjectURL(blob)
-        activeAvatarObjectUrl = avatarUrl
+        const nextUrl = URL.createObjectURL(blob)
+        if (generation === avatarGeneration) {
+          if (activeAvatarObjectUrl) {
+            URL.revokeObjectURL(activeAvatarObjectUrl)
+          }
+          activeAvatarObjectUrl = nextUrl
+          avatarUrl = nextUrl
+        } else {
+          // A newer profile build or revoke occurred while fetching
+          URL.revokeObjectURL(nextUrl)
+          avatarUrl = activeAvatarObjectUrl
+        }
       }
     } catch {
       // Avatar fetch is non-fatal; initials fallback will render cleanly
       avatarUrl = null
     }
-  } else {
-    revokeCachedAvatarUrl()
+  } else if (generation === avatarGeneration && activeAvatarObjectUrl) {
+    URL.revokeObjectURL(activeAvatarObjectUrl)
+    activeAvatarObjectUrl = null
   }
 
   return {

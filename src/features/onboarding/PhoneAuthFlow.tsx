@@ -62,21 +62,24 @@ export function PhoneAuthFlow({
     }
   }, [])
 
+  const cooldownActive = resendCooldown > 0
   React.useEffect(() => {
-    if (resendCooldown <= 0) return
+    if (!cooldownActive) return
     const timer = window.setInterval(() => {
       setResendCooldown((prev) => Math.max(0, prev - 1))
     }, 1000)
     return () => window.clearInterval(timer)
-  }, [resendCooldown])
+  }, [cooldownActive])
 
   const resetFlow = () => {
     abortRef.current?.abort()
+    abortRef.current = null
     setStep('phone')
     setSentInfo(null)
     setCode('')
     setPassword('')
     setPasswordHint(null)
+    setResendCooldown(0)
     setError(null)
     setLoading(false)
   }
@@ -100,6 +103,7 @@ export function PhoneAuthFlow({
 
     try {
       const res = await sendPhoneLoginCode(credentials, trimmedPhone, controller.signal)
+      if (abortRef.current !== controller || controller.signal.aborted) return
       if (res.status === 'authenticated') {
         await onAuthenticated(res.profile)
         return
@@ -109,17 +113,23 @@ export function PhoneAuthFlow({
       setResendCooldown(res.info.timeoutSeconds)
       setStep('code')
     } catch (err) {
+      if (abortRef.current !== controller || controller.signal.aborted) return
       const mapped = mapTelegramError(err)
       if (mapped.code !== 'ABORTED') {
         setError(mapped.message)
       }
     } finally {
-      setLoading(false)
+      if (abortRef.current === controller) {
+        setLoading(false)
+      }
     }
   }
 
   const handleResendCode = async () => {
     if (!credentials || !sentInfo || resendCooldown > 0) return
+    abortRef.current?.abort()
+    const controller = new AbortController()
+    abortRef.current = controller
     setLoading(true)
     setError(null)
     try {
@@ -128,12 +138,19 @@ export function PhoneAuthFlow({
         sentInfo.phone,
         sentInfo.phoneCodeHash,
       )
+      if (abortRef.current !== controller || controller.signal.aborted) return
       setSentInfo(updated)
       setResendCooldown(updated.timeoutSeconds)
     } catch (err) {
-      setError(mapTelegramError(err).message)
+      if (abortRef.current !== controller || controller.signal.aborted) return
+      const mapped = mapTelegramError(err)
+      if (mapped.code !== 'ABORTED') {
+        setError(mapped.message)
+      }
     } finally {
-      setLoading(false)
+      if (abortRef.current === controller) {
+        setLoading(false)
+      }
     }
   }
 
@@ -165,6 +182,7 @@ export function PhoneAuthFlow({
         controller.signal,
       )
 
+      if (abortRef.current !== controller || controller.signal.aborted) return
       if (res.status === 'authenticated') {
         await onAuthenticated(res.profile)
         return
@@ -173,12 +191,15 @@ export function PhoneAuthFlow({
       setPasswordHint(res.hint)
       setStep('two_factor')
     } catch (err) {
+      if (abortRef.current !== controller || controller.signal.aborted) return
       const mapped = mapTelegramError(err)
       if (mapped.code !== 'ABORTED') {
         setError(mapped.message)
       }
     } finally {
-      setLoading(false)
+      if (abortRef.current === controller) {
+        setLoading(false)
+      }
     }
   }
 
@@ -195,14 +216,18 @@ export function PhoneAuthFlow({
 
     try {
       const profile = await verifyTwoFactorPassword(credentials, password, controller.signal)
+      if (abortRef.current !== controller || controller.signal.aborted) return
       await onAuthenticated(profile)
     } catch (err) {
+      if (abortRef.current !== controller || controller.signal.aborted) return
       const mapped = mapTelegramError(err)
       if (mapped.code !== 'ABORTED') {
         setError(mapped.message)
       }
     } finally {
-      setLoading(false)
+      if (abortRef.current === controller) {
+        setLoading(false)
+      }
     }
   }
 

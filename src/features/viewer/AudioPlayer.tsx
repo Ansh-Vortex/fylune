@@ -22,12 +22,15 @@ export function AudioPlayer({ src, title }: AudioPlayerProps) {
   const [duration, setDuration] = React.useState(0)
   const [muted, setMuted] = React.useState(false)
   const [loop, setLoop] = React.useState(false)
+  const [mediaError, setMediaError] = React.useState<string | null>(null)
 
   const togglePlay = () => {
     const audio = audioRef.current
     if (!audio) return
     if (audio.paused) {
-      void audio.play()
+      void audio.play().catch(() => {
+        setMediaError('Browser playback is not supported for this audio format.')
+      })
     } else {
       audio.pause()
     }
@@ -42,8 +45,12 @@ export function AudioPlayer({ src, title }: AudioPlayerProps) {
         onPlay={() => setPlaying(true)}
         onPause={() => setPlaying(false)}
         onEnded={() => setPlaying(false)}
+        onError={() => setMediaError('Unable to decode this audio file natively.')}
         onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
-        onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
+        onLoadedMetadata={(e) => {
+          const d = e.currentTarget.duration
+          setDuration(Number.isFinite(d) ? d : 0)
+        }}
       />
 
       <div className="flex flex-col items-center text-center">
@@ -53,6 +60,9 @@ export function AudioPlayer({ src, title }: AudioPlayerProps) {
         <h3 className="mt-4 max-w-md truncate text-[15px] font-semibold text-foreground">
           {title}
         </h3>
+        {mediaError && (
+          <p className="mt-2 text-[12px] text-destructive">{mediaError}</p>
+        )}
       </div>
 
       <div className="mt-6 space-y-2.5">
@@ -60,7 +70,7 @@ export function AudioPlayer({ src, title }: AudioPlayerProps) {
           type="range"
           aria-label="Seek audio"
           min={0}
-          max={duration || 0}
+          max={Number.isFinite(duration) ? duration : 0}
           step={0.1}
           value={currentTime}
           onChange={(e) => {

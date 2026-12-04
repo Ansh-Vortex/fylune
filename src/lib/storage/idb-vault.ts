@@ -85,6 +85,10 @@ type VaultKey = keyof VaultSchema
 
 function openVaultDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      reject(new Error('IndexedDB unavailable'))
+      return
+    }
     const req = indexedDB.open(VAULT_DB_NAME, VAULT_DB_VERSION)
     req.onupgradeneeded = () => {
       const db = req.result
@@ -92,7 +96,12 @@ function openVaultDb(): Promise<IDBDatabase> {
         db.createObjectStore(KV_STORE)
       }
     }
-    req.onsuccess = () => resolve(req.result)
+    req.onsuccess = () => {
+      const db = req.result
+      db.onversionchange = () => db.close()
+      resolve(db)
+    }
+    req.onblocked = () => reject(new Error('IndexedDB open blocked by another tab'))
     req.onerror = () => reject(req.error ?? new Error('Failed to open local IndexedDB vault'))
   })
 }
@@ -107,8 +116,22 @@ async function withStore<T>(
       const tx = db.transaction(KV_STORE, mode)
       const store = tx.objectStore(KV_STORE)
       const request = fn(store)
-      request.onsuccess = () => resolve(request.result)
+      let reqResult: T
+      let hasResult = false
+      request.onsuccess = () => {
+        reqResult = request.result
+        hasResult = true
+      }
       request.onerror = () => reject(request.error ?? new Error('IndexedDB operation failed'))
+      tx.oncomplete = () => {
+        if (hasResult) {
+          resolve(reqResult)
+        } else {
+          resolve(undefined as T)
+        }
+      }
+      tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'))
+      tx.onerror = () => reject(tx.error ?? new Error('IndexedDB transaction failed'))
     })
   } finally {
     db.close()
@@ -148,9 +171,10 @@ export const idbVault = {
     try {
       await new Promise<void>((resolve, reject) => {
         const tx = db.transaction(KV_STORE, 'readwrite')
-        const req = tx.objectStore(KV_STORE).clear()
-        req.onsuccess = () => resolve()
-        req.onerror = () => reject(req.error ?? new Error('Failed to clear vault'))
+        tx.objectStore(KV_STORE).clear()
+        tx.oncomplete = () => resolve()
+        tx.onabort = () => reject(tx.error ?? new Error('Failed to clear vault'))
+        tx.onerror = () => reject(tx.error ?? new Error('Failed to clear vault'))
       })
     } finally {
       db.close()

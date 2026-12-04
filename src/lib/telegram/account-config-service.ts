@@ -12,6 +12,7 @@ export interface TelegramAccountConfig {
 }
 
 let activeAccountMsgId: number | null = null
+let accountSaveQueue: Promise<void> = Promise.resolve()
 
 export function clearAccountConfigCache(): void {
   activeAccountMsgId = null
@@ -118,47 +119,60 @@ export async function loadAccountConfigFromTelegram(): Promise<TelegramAccountCo
   }
 }
 
-export async function saveAccountConfigToTelegram(config: {
+export function saveAccountConfigToTelegram(config: {
   storageTarget: StorageTarget | null
   hostingRelayUrl: string
 }): Promise<void> {
-  const client = getActiveTelegramClient()
-  if (!client) return
+  const run = accountSaveQueue.then(async () => {
+    const client = getActiveTelegramClient()
+    if (!client) return
 
-  const payload: TelegramAccountConfig = {
-    v: 1,
-    storageTarget: config.storageTarget,
-    hostingRelayUrl: config.hostingRelayUrl,
-    updatedAt: Date.now(),
-  }
-
-  const textPayload = `${ACCOUNT_TAG}\n${JSON.stringify(payload)}`
-
-  try {
-    if (!activeAccountMsgId) {
-      const existing = await client
-        .searchMessages({ chatId: 'me', query: ACCOUNT_TAG, limit: 3 })
-        .catch(() => [])
-      const first = existing.find((m) => m.text.startsWith(ACCOUNT_TAG))
-      if (first) activeAccountMsgId = first.id
+    const payload: TelegramAccountConfig = {
+      v: 1,
+      storageTarget: config.storageTarget,
+      hostingRelayUrl: config.hostingRelayUrl,
+      updatedAt: Date.now(),
     }
 
-    if (activeAccountMsgId) {
-      try {
-        await client.editMessage({
-          chatId: 'me',
-          message: activeAccountMsgId,
-          text: textPayload,
-        })
-        return
-      } catch {
-        // Message was deleted or uneditable; create a fresh one below
+    const textPayload = `${ACCOUNT_TAG}\n${JSON.stringify(payload)}`
+
+    try {
+      if (!activeAccountMsgId) {
+        const existing = await client
+          .searchMessages({ chatId: 'me', query: ACCOUNT_TAG, limit: 5 })
+          .catch(() => [])
+        let latestMsg: Message | null = null
+        let latestTs = -1
+        for (const msg of existing) {
+          const parsed = parseAccountConfig(msg.text)
+          if (parsed && parsed.updatedAt >= latestTs) {
+            latestTs = parsed.updatedAt
+            latestMsg = msg
+          }
+        }
+        if (latestMsg) activeAccountMsgId = latestMsg.id
       }
-    }
 
-    const sent = await client.sendText('me', textPayload)
-    activeAccountMsgId = sent.id
-  } catch {
-    // Non-fatal: IndexedDB copy remains available locally
-  }
+      if (activeAccountMsgId) {
+        try {
+          await client.editMessage({
+            chatId: 'me',
+            message: activeAccountMsgId,
+            text: textPayload,
+          })
+          return
+        } catch {
+          // Message was deleted or uneditable; create a fresh one below
+        }
+      }
+
+      const sent = await client.sendText('me', textPayload)
+      activeAccountMsgId = sent.id
+    } catch {
+      // Non-fatal: IndexedDB copy remains available locally
+    }
+  })
+
+  accountSaveQueue = run.catch(() => undefined)
+  return run
 }

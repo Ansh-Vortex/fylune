@@ -76,6 +76,7 @@ interface WorkspaceState {
   setViewMode: (mode: ViewMode) => void
   setSort: (field: SortField, direction?: SortDirection) => void
   toggleSelect: (id: string) => void
+  selectRange: (orderedIds: string[], targetId: string, additive?: boolean) => void
   selectOnly: (id: string) => void
   selectAll: (ids: string[]) => void
   clearSelection: () => void
@@ -107,8 +108,8 @@ interface WorkspaceState {
     fileName: string,
     mimeType: string,
     parentId: string | null,
-  ) => Promise<void>
-  downloadItem: (item: DriveItem) => Promise<void>
+  ) => Promise<DriveItem>
+  downloadItem: (item: DriveItem) => Promise<boolean>
   downloadSelectionAsZip: (selectedItems: DriveItem[]) => Promise<void>
   compressItemsToZip: (
     selectedItems: DriveItem[],
@@ -248,6 +249,29 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set({
       selectedIds: exists ? current.filter((item) => item !== id) : [...current, id],
       inspectedItemId: id,
+    })
+  },
+
+  selectRange: (orderedIds, targetId, additive = false) => {
+    const state = get()
+    const anchor = state.inspectedItemId ?? state.selectedIds[state.selectedIds.length - 1]
+    const anchorIdx = anchor ? orderedIds.indexOf(anchor) : -1
+    const targetIdx = orderedIds.indexOf(targetId)
+
+    if (targetIdx === -1) return
+    if (anchorIdx === -1) {
+      set({
+        selectedIds: additive ? Array.from(new Set([...state.selectedIds, targetId])) : [targetId],
+        inspectedItemId: targetId,
+      })
+      return
+    }
+
+    const start = Math.min(anchorIdx, targetIdx)
+    const end = Math.max(anchorIdx, targetIdx)
+    const slice = orderedIds.slice(start, end + 1)
+    set({
+      selectedIds: additive ? Array.from(new Set([...state.selectedIds, ...slice])) : slice,
     })
   },
 
@@ -426,6 +450,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         await persistDriveManifest(target, nextManifest)
       }
       void get().hydrateThumbnails([item])
+      return item
     } catch (err) {
       const mapped = mapTelegramError(err)
       transferStore.failTask(taskId, mapped.message)
@@ -483,6 +508,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }
 
     let successCount = 0
+    let lastUploadedName = ''
     for (const entry of entries) {
       const rel = entry.relativePath?.replace(/\\/g, '/') ?? ''
       const parts = rel.split('/').filter(Boolean)
@@ -499,6 +525,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
           targetFolderId,
         )
         successCount += 1
+        lastUploadedName = entry.file.name
       } catch (err) {
         const mapped = mapTelegramError(err)
         if (mapped.code !== 'ABORTED') {
@@ -510,7 +537,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     if (successCount > 0) {
       toast.success(
         successCount === 1
-          ? `Uploaded "${entries[0]?.file.name ?? 'file'}" to ${target.title}`
+          ? `Uploaded "${lastUploadedName || 'file'}" to ${target.title}`
           : `Uploaded ${successCount} files to ${target.title}`,
       )
     }
@@ -519,7 +546,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   downloadItem: async (item) => {
     if (!item.messageId) {
       toast.error('Select a file (or use Compress/Download ZIP for folders).')
-      return
+      return false
     }
 
     const transferStore = useTransferStore.getState()
@@ -538,20 +565,25 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       transferStore.completeTask(taskId)
       triggerBrowserSave(new Blob([new Uint8Array(bytes)], { type: item.mimeType }), item.name)
       toast.success(`Downloaded "${item.name}"`)
+      return true
     } catch (err) {
       const mapped = mapTelegramError(err)
       transferStore.failTask(taskId, mapped.message)
       if (mapped.code !== 'ABORTED') {
         toast.error(mapped.message)
       }
+      return false
     }
   },
 
   downloadSelectionAsZip: async (selectedItems) => {
     const allItems = get().items
     const filesToZip: Array<{ item: DriveItem; path: string }> = []
+    const visited = new Set<string>()
 
     const walk = (item: DriveItem, prefix: string) => {
+      if (visited.has(item.id)) return
+      visited.add(item.id)
       if (item.category === 'folder') {
         const children = allItems.filter((c) => !c.trashed && c.parentId === item.id)
         for (const child of children) {
@@ -615,8 +647,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   compressItemsToZip: async (selectedItems, archiveName, level) => {
     const allItems = get().items
     const filesToZip: Array<{ item: DriveItem; path: string }> = []
+    const visited = new Set<string>()
 
     const walk = (item: DriveItem, prefix: string) => {
+      if (visited.has(item.id)) return
+      visited.add(item.id)
       if (item.category === 'folder') {
         const children = allItems.filter((c) => !c.trashed && c.parentId === item.id)
         for (const child of children) {
@@ -651,6 +686,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       bytesTotal: totalBytes,
     })
 
+    let archiveCompleted = false
     try {
       const packed: Array<{ path: string; data: Uint8Array }> = []
       let runningBytes = 0
@@ -668,11 +704,14 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
       const zipBytes = createZipArchive(packed, level)
       transferStore.completeTask(taskId)
+      archiveCompleted = true
       await get().uploadRawBytes(zipBytes, cleanZipName, 'application/zip', get().currentFolderId)
       toast.success(`Compressed & uploaded "${cleanZipName}"`)
     } catch (err) {
       const mapped = mapTelegramError(err)
-      transferStore.failTask(taskId, mapped.message)
+      if (!archiveCompleted) {
+        transferStore.failTask(taskId, mapped.message)
+      }
       if (mapped.code !== 'ABORTED') {
         toast.error(mapped.message)
       }
@@ -683,29 +722,60 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const target = getTarget()
     if (!target || !item.messageId) return
 
+    const oldOverride = get().manifest.overrides[String(item.messageId)]
     const bytes = new TextEncoder().encode(newContent)
-    await get().uploadRawBytes(bytes, item.name, item.mimeType || 'text/plain', item.parentId)
+    const newItem = await get().uploadRawBytes(
+      bytes,
+      item.name,
+      item.mimeType || 'text/plain',
+      item.parentId,
+    )
 
+    const nextOverrides = { ...get().manifest.overrides }
+    if (newItem.messageId && (oldOverride?.starred || oldOverride?.description)) {
+      const key = String(newItem.messageId)
+      nextOverrides[key] = {
+        ...nextOverrides[key],
+        ...(oldOverride.starred ? { starred: true } : {}),
+        ...(oldOverride.description ? { description: oldOverride.description } : {}),
+      }
+    }
+
+    let deletedOld = false
     // Remove the superseded message if user has delete rights so no duplicate lingers
     if (target.canDeleteMessages) {
       try {
         await deleteTelegramMessagesPermanently(target, [item.messageId])
-        const nextOverrides = { ...get().manifest.overrides }
         delete nextOverrides[String(item.messageId)]
-        const nextManifest: DriveManifest = {
-          ...get().manifest,
-          overrides: nextOverrides,
-          updatedAt: Date.now(),
-        }
-        set({
-          manifest: nextManifest,
-          items: getDriveItemsFromLiveMessages(target, nextManifest),
-          viewerItemId: null,
-        })
-        await persistDriveManifest(target, nextManifest)
+        deletedOld = true
       } catch {
         // Keep new file even if old message delete was skipped
       }
+    }
+
+    const needManifestSave =
+      deletedOld || Boolean(newItem.messageId && (oldOverride?.starred || oldOverride?.description))
+
+    if (needManifestSave) {
+      const nextManifest: DriveManifest = {
+        ...get().manifest,
+        overrides: nextOverrides,
+        updatedAt: Date.now(),
+      }
+      set((state) => ({
+        manifest: nextManifest,
+        items: getDriveItemsFromLiveMessages(target, nextManifest),
+        viewerItemId: null,
+        selectedIds: state.selectedIds.filter((s) => s !== item.id),
+        inspectedItemId: state.inspectedItemId === item.id ? null : state.inspectedItemId,
+      }))
+      await persistDriveManifest(target, nextManifest)
+    } else {
+      set((state) => ({
+        viewerItemId: null,
+        selectedIds: state.selectedIds.filter((s) => s !== item.id),
+        inspectedItemId: state.inspectedItemId === item.id ? null : state.inspectedItemId,
+      }))
     }
     toast.success(`Saved changes to "${item.name}"`)
   },
@@ -835,38 +905,94 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       return
     }
 
-    // Copy mode: duplicate Telegram messages into target folder
+    // Copy mode: duplicate Telegram messages & folder trees into target folder
     let copiedCount = 0
-    const nextOverrides = { ...get().manifest.overrides }
+    const allItemsSnapshot = get().items
+    const copiedOverrides: Record<string, DriveManifest['overrides'][string]> = {}
+    const visited = new Set<string>()
 
-    for (const id of clipboard.itemIds) {
-      const item = get().items.find((i) => i.id === id)
-      if (!item) continue
-      if (item.category === 'folder') {
-        await get().createFolder(`${item.name} (Copy)`, targetParentId)
-        copiedCount += 1
-      } else if (item.messageId) {
-        const dup = await duplicateMessageInTarget(target, item.messageId, targetParentId)
-        if (dup?.messageId) {
-          if (targetParentId) {
-            nextOverrides[String(dup.messageId)] = { parentId: targetParentId }
+    const buildCopiedOverride = (
+      source: DriveItem,
+      destFolderId: string | null,
+    ): DriveManifest['overrides'][string] | null => {
+      const srcOverride = source.messageId
+        ? get().manifest.overrides[String(source.messageId)]
+        : undefined
+      const next: DriveManifest['overrides'][string] = {}
+      if (destFolderId) next.parentId = destFolderId
+      if (srcOverride?.name) next.name = srcOverride.name
+      if (srcOverride?.starred ?? source.starred) next.starred = true
+      if (srcOverride?.description ?? source.description) {
+        next.description = srcOverride?.description ?? source.description
+      }
+      return Object.keys(next).length > 0 ? next : null
+    }
+
+    const copyFolderRecursive = async (
+      sourceFolder: DriveItem,
+      destParentId: string | null,
+      isRootSelection: boolean,
+    ): Promise<void> => {
+      if (visited.has(sourceFolder.id)) return
+      visited.add(sourceFolder.id)
+
+      const folderLabel = isRootSelection ? `${sourceFolder.name} (Copy)` : sourceFolder.name
+      const newFolderId = await get().createFolder(folderLabel, destParentId)
+      copiedCount += 1
+
+      const children = allItemsSnapshot.filter(
+        (c) => !c.trashed && c.parentId === sourceFolder.id,
+      )
+      for (const child of children) {
+        if (child.category === 'folder') {
+          await copyFolderRecursive(child, newFolderId, false)
+        } else if (child.messageId) {
+          const dup = await duplicateMessageInTarget(target, child.messageId, newFolderId)
+          if (dup?.messageId) {
+            const ov = buildCopiedOverride(child, newFolderId)
+            if (ov) copiedOverrides[String(dup.messageId)] = ov
+            copiedCount += 1
           }
-          copiedCount += 1
         }
       }
     }
 
+    try {
+      for (const id of clipboard.itemIds) {
+        const item = allItemsSnapshot.find((i) => i.id === id)
+        if (!item) continue
+        if (item.category === 'folder') {
+          await copyFolderRecursive(item, targetParentId, true)
+        } else if (item.messageId) {
+          const dup = await duplicateMessageInTarget(target, item.messageId, targetParentId)
+          if (dup?.messageId) {
+            const ov = buildCopiedOverride(item, targetParentId)
+            if (ov) copiedOverrides[String(dup.messageId)] = ov
+            copiedCount += 1
+          }
+        }
+      }
+    } catch (err) {
+      toast.error(mapTelegramError(err).message)
+    }
+
+    const latestManifest = get().manifest
     const nextManifest: DriveManifest = {
-      ...get().manifest,
-      overrides: nextOverrides,
+      ...latestManifest,
+      overrides: {
+        ...latestManifest.overrides,
+        ...copiedOverrides,
+      },
       updatedAt: Date.now(),
     }
     set({
       manifest: nextManifest,
       items: getDriveItemsFromLiveMessages(target, nextManifest),
-      clipboard: null,
+      clipboard: copiedCount > 0 ? null : clipboard,
     })
-    await persistDriveManifest(target, nextManifest)
+    if (Object.keys(copiedOverrides).length > 0) {
+      await persistDriveManifest(target, nextManifest)
+    }
     if (copiedCount > 0) {
       toast.success(`Pasted ${copiedCount} ${copiedCount === 1 ? 'item' : 'items'}`)
     }
@@ -984,7 +1110,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       }
     }
 
-    if (messageIdsToDelete.length > 0 && target.canDeleteMessages) {
+    if (messageIdsToDelete.length > 0) {
+      if (!target.canDeleteMessages) {
+        toast.error(
+          'This Telegram storage location does not allow deleting messages permanently.',
+        )
+        return
+      }
       await deleteTelegramMessagesPermanently(target, messageIdsToDelete)
     }
 
@@ -1041,6 +1173,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   },
 
   resetWorkspace: () => {
+    activeSyncGeneration += 1
     clearDriveRuntimeCache()
     set({
       items: [],

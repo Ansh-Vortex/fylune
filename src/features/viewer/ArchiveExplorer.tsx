@@ -87,17 +87,21 @@ export function ArchiveExplorer({ bytes, fileName, parentId }: ArchiveExplorerPr
   const breadcrumbs = currentPath ? currentPath.split('/') : []
 
   const handleDownloadEntry = (entry: ArchiveEntry) => {
-    const data = parsed.extractEntry(entry.path)
-    const mime = guessMimeFromName(entry.name)
-    const url = URL.createObjectURL(new Blob([new Uint8Array(data)], { type: mime }))
-    const a = document.createElement('a')
-    a.href = url
-    a.download = entry.name
-    document.body.appendChild(a)
-    a.click()
-    a.remove()
-    window.setTimeout(() => URL.revokeObjectURL(url), 10_000)
-    toast.success(`Extracted "${entry.name}"`)
+    try {
+      const data = parsed.extractEntry(entry.path)
+      const mime = guessMimeFromName(entry.name)
+      const url = URL.createObjectURL(new Blob([new Uint8Array(data)], { type: mime }))
+      const a = document.createElement('a')
+      a.href = url
+      a.download = entry.name
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      window.setTimeout(() => URL.revokeObjectURL(url), 10_000)
+      toast.success(`Extracted "${entry.name}"`)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : `Unable to extract "${entry.name}"`)
+    }
   }
 
   const handleUploadEntryToDrive = async (entry: ArchiveEntry) => {
@@ -106,6 +110,8 @@ export function ArchiveExplorer({ bytes, fileName, parentId }: ArchiveExplorerPr
       const data = parsed.extractEntry(entry.path)
       await uploadRawBytes(data, entry.name, guessMimeFromName(entry.name), parentId)
       toast.success(`Extracted "${entry.name}" to Telegram drive`)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : `Unable to upload "${entry.name}"`)
     } finally {
       setExtracting(false)
     }
@@ -145,28 +151,42 @@ export function ArchiveExplorer({ bytes, fileName, parentId }: ArchiveExplorerPr
         await uploadRawBytes(data, entry.name, guessMimeFromName(entry.name), targetFolderId)
       }
       toast.success(`Extracted ${fileEntries.length} files into "${folderName}"`)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Unable to extract archive to cloud.')
     } finally {
       setExtracting(false)
     }
   }
 
+  const TEXT_PREVIEW_EXTS = new Set([
+    'txt', 'md', 'mdx', 'json', 'csv', 'tsv', 'xml', 'yaml', 'yml', 'toml',
+    'ini', 'env', 'log', 'conf', 'js', 'jsx', 'mjs', 'cjs', 'ts', 'tsx',
+    'py', 'rb', 'go', 'rs', 'java', 'c', 'cpp', 'cc', 'h', 'hpp', 'cs',
+    'php', 'sh', 'bash', 'zsh', 'sql', 'html', 'htm', 'css', 'scss', 'svg',
+  ])
+
   const handlePreviewEntry = (entry: ArchiveEntry) => {
     if (previewEntry?.imageUrl) URL.revokeObjectURL(previewEntry.imageUrl)
-    const data = parsed.extractEntry(entry.path)
-    const mime = guessMimeFromName(entry.name)
-    const category = inferFileCategory(entry.name, mime)
+    try {
+      const data = parsed.extractEntry(entry.path)
+      const mime = guessMimeFromName(entry.name)
+      const category = inferFileCategory(entry.name, mime)
+      const ext = entry.name.split('.').pop()?.toLowerCase() ?? ''
 
-    if (category === 'image') {
-      const imageUrl = URL.createObjectURL(new Blob([new Uint8Array(data)], { type: mime }))
-      setPreviewEntry({ entry, imageUrl })
-      return
+      if (category === 'image') {
+        const imageUrl = URL.createObjectURL(new Blob([new Uint8Array(data)], { type: mime }))
+        setPreviewEntry({ entry, imageUrl })
+        return
+      }
+      if (category === 'code' || TEXT_PREVIEW_EXTS.has(ext) || mime.startsWith('text/')) {
+        const text = new TextDecoder().decode(data.slice(0, 250_000))
+        setPreviewEntry({ entry, text })
+        return
+      }
+      handleDownloadEntry(entry)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : `Unable to preview "${entry.name}"`)
     }
-    if (category === 'code' || category === 'document') {
-      const text = new TextDecoder().decode(data.slice(0, 250_000))
-      setPreviewEntry({ entry, text })
-      return
-    }
-    handleDownloadEntry(entry)
   }
 
   return (

@@ -124,15 +124,15 @@ export function TransferQueueDrawer() {
                     />
                   </div>
 
-                  <div className="flex items-center justify-between font-mono text-[11px] tabular-nums text-muted-foreground">
-                    <span>
+                  <div className="flex items-center justify-between gap-2 font-mono text-[11px] tabular-nums text-muted-foreground">
+                    <span className="min-w-0 truncate">
                       {task.status === 'error'
                         ? task.error ?? 'Failed'
                         : task.status === 'cancelled'
                           ? 'Cancelled'
                           : `${formatBytes(task.bytesDone)} / ${formatBytes(task.bytesTotal)}`}
                     </span>
-                    <span>
+                    <span className="shrink-0">
                       {task.status === 'active' && task.speedBps > 0
                         ? `${formatBytes(task.speedBps)}/s · ${pct}%`
                         : `${pct}%`}

@@ -72,7 +72,7 @@ export function UserProfileMenu({ collapsed = false }: UserProfileMenuProps) {
     if (hasPasscode) {
       await lockApp()
     } else {
-      setPasscodePromptOpen(true)
+      window.setTimeout(() => setPasscodePromptOpen(true), 20)
     }
   }
 
@@ -89,9 +89,13 @@ export function UserProfileMenu({ collapsed = false }: UserProfileMenuProps) {
   }
 
   const handleDisconnect = async () => {
-    await disconnect({ revokeRemote: true, clearCredentials: false })
-    resetWorkspace()
-    toast.success('Disconnected and cleared local session')
+    try {
+      await disconnect({ revokeRemote: true, clearCredentials: false })
+      resetWorkspace()
+      toast.success('Disconnected and cleared local session')
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Unable to disconnect session')
+    }
   }
 
   const triggerButton = (
@@ -195,7 +199,7 @@ export function UserProfileMenu({ collapsed = false }: UserProfileMenuProps) {
           <DropdownMenuItem
             destructive
             disabled={isBusy}
-            onSelect={() => setDisconnectOpen(true)}
+            onSelect={() => window.setTimeout(() => setDisconnectOpen(true), 20)}
           >
             <LogOut />
             Disconnect account

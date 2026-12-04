@@ -15,6 +15,7 @@ interface KeyboardShortcutsDialogProps {
 const SHORTCUTS = [
   { keys: ['Click'], label: 'Open folder or play / preview file' },
   { keys: ['Ctrl / ⌘', 'Click'], label: 'Select or multi-select items' },
+  { keys: ['Shift', 'Click'], label: 'Select a range of items' },
   { keys: ['Ctrl / ⌘', 'A'], label: 'Select all visible items' },
   { keys: ['Ctrl / ⌘', 'C'], label: 'Copy selected files (syncs to PC clipboard)' },
   { keys: ['Ctrl / ⌘', 'X'], label: 'Cut selected files to move' },
@@ -46,8 +47,8 @@ export function KeyboardShortcutsDialog({ open, onOpenChange }: KeyboardShortcut
               key={entry.label}
               className="flex items-center justify-between gap-4 px-3.5 py-2.5 text-[13px]"
             >
-              <span className="text-foreground">{entry.label}</span>
-              <div className="flex items-center gap-1">
+              <span className="min-w-0 text-foreground">{entry.label}</span>
+              <div className="flex shrink-0 items-center gap-1">
                 {entry.keys.map((key) => (
                   <Kbd key={key}>{key}</Kbd>
                 ))}

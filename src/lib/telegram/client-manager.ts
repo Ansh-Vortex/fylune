@@ -15,9 +15,10 @@ interface ManagedClientEntry {
 }
 
 let activeEntry: ManagedClientEntry | null = null
+let pendingClientCreate: Promise<TelegramClient> | null = null
 
 function makeConfigKey(creds: ApiCredentials): string {
-  return `${creds.apiId}:${creds.testMode ? 'test' : 'prod'}:${creds.apiHash.length}`
+  return `${creds.apiId}:${creds.testMode ? 'test' : 'prod'}:${creds.apiHash}`
 }
 
 export function getEnvDefaultCredentials(): {
@@ -44,6 +45,10 @@ export function getEnvDefaultCredentials(): {
 export async function getOrCreateTelegramClient(
   creds: ApiCredentials,
 ): Promise<TelegramClient> {
+  if (pendingClientCreate) {
+    await pendingClientCreate.catch(() => undefined)
+  }
+
   const configKey = makeConfigKey(creds)
 
   if (
@@ -55,43 +60,54 @@ export async function getOrCreateTelegramClient(
     return activeEntry.client
   }
 
-  if (activeEntry) {
-    await destroyTelegramClient()
-  }
-
-  const client = new TelegramClient({
-    apiId: creds.apiId,
-    apiHash: creds.apiHash,
-    storage: MTPROTO_SESSION_DB,
-    testMode: creds.testMode,
-    // Disable mtcute console logging so sensitive MTProto/auth details never leak to browser console
-    logLevel: 0,
-  })
-
-  const entry: ManagedClientEntry = {
-    client,
-    configKey,
-    connectionListeners: new Set(),
-    errorListeners: new Set(),
-    currentState: 'offline',
-    isDestroyed: false,
-  }
-
-  client.onConnectionState.add((state) => {
-    entry.currentState = state
-    for (const listener of entry.connectionListeners) {
-      listener(state)
+  const createTask = (async () => {
+    if (activeEntry) {
+      await destroyTelegramClient()
     }
-  })
 
-  client.onError.add((error) => {
-    for (const listener of entry.errorListeners) {
-      listener(error)
+    const client = new TelegramClient({
+      apiId: creds.apiId,
+      apiHash: creds.apiHash,
+      storage: MTPROTO_SESSION_DB,
+      testMode: creds.testMode,
+      // Disable mtcute console logging so sensitive MTProto/auth details never leak to browser console
+      logLevel: 0,
+    })
+
+    const entry: ManagedClientEntry = {
+      client,
+      configKey,
+      connectionListeners: new Set(),
+      errorListeners: new Set(),
+      currentState: 'offline',
+      isDestroyed: false,
     }
-  })
 
-  activeEntry = entry
-  return client
+    client.onConnectionState.add((state) => {
+      entry.currentState = state
+      for (const listener of entry.connectionListeners) {
+        listener(state)
+      }
+    })
+
+    client.onError.add((error) => {
+      for (const listener of entry.errorListeners) {
+        listener(error)
+      }
+    })
+
+    activeEntry = entry
+    return client
+  })()
+
+  pendingClientCreate = createTask
+  try {
+    return await createTask
+  } finally {
+    if (pendingClientCreate === createTask) {
+      pendingClientCreate = null
+    }
+  }
 }
 
 export function getActiveTelegramClient(): TelegramClient | null {

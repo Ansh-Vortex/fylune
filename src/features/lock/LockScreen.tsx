@@ -18,6 +18,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { getInitials } from '@/lib/utils'
 import { useAuthStore } from '@/stores/useAuthStore'
+import { useWorkspaceStore } from '@/stores/useWorkspaceStore'
 
 export function LockScreen() {
   const profile = useAuthStore((s) => s.profile)
@@ -25,6 +26,7 @@ export function LockScreen() {
   const unlockApp = useAuthStore((s) => s.unlockApp)
   const disconnect = useAuthStore((s) => s.disconnect)
   const isBusy = useAuthStore((s) => s.isBusy)
+  const resetWorkspace = useWorkspaceStore((s) => s.resetWorkspace)
 
   const [passcode, setPasscode] = React.useState('')
   const [error, setError] = React.useState<string | null>(null)
@@ -40,6 +42,8 @@ export function LockScreen() {
         setError(res.error ?? 'Unable to unlock')
         setPasscode('')
       }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to unlock workspace.')
     } finally {
       setSubmitting(false)
     }
@@ -139,7 +143,10 @@ export function LockScreen() {
               <AlertDialogFooter>
                 <AlertDialogCancel>Cancel</AlertDialogCancel>
                 <AlertDialogAction
-                  onClick={() => void disconnect({ revokeRemote: true })}
+                  onClick={() => {
+                    resetWorkspace()
+                    void disconnect({ revokeRemote: true })
+                  }}
                   className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
                 >
                   Disconnect &amp; wipe

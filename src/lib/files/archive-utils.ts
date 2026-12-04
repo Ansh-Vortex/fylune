@@ -122,15 +122,40 @@ export function inspectArchiveBytes(bytes: Uint8Array, fileName: string): Parsed
   }
 }
 
+function makeUniqueArchivePath(cleanPath: string, usedPaths: Set<string>): string {
+  if (!usedPaths.has(cleanPath)) {
+    usedPaths.add(cleanPath)
+    return cleanPath
+  }
+  const slashIdx = cleanPath.lastIndexOf('/')
+  const dir = slashIdx >= 0 ? cleanPath.slice(0, slashIdx + 1) : ''
+  const baseName = slashIdx >= 0 ? cleanPath.slice(slashIdx + 1) : cleanPath
+  const dotIdx = baseName.lastIndexOf('.')
+  const stem = dotIdx > 0 ? baseName.slice(0, dotIdx) : baseName
+  const ext = dotIdx > 0 ? baseName.slice(dotIdx) : ''
+
+  let counter = 2
+  while (true) {
+    const candidate = `${dir}${stem} (${counter})${ext}`
+    if (!usedPaths.has(candidate)) {
+      usedPaths.add(candidate)
+      return candidate
+    }
+    counter += 1
+  }
+}
+
 export function createZipArchive(
   files: Array<{ path: string; data: Uint8Array }>,
   level: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 = 6,
 ): Uint8Array {
   const tree: Zippable = {}
+  const usedPaths = new Set<string>()
   for (const file of files) {
     const clean = normalizePath(file.path)
     if (!clean) continue
-    tree[clean] = [file.data, { level }]
+    const uniquePath = makeUniqueArchivePath(clean, usedPaths)
+    tree[uniquePath] = [file.data, { level }]
   }
   return zipSync(tree)
 }

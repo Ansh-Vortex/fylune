@@ -64,6 +64,7 @@ interface AuthState {
 }
 
 let unsubConnection: (() => void) | null = null
+let bootstrapGeneration = 0
 
 function attachConnectionObserver(set: (partial: Partial<AuthState>) => void) {
   unsubConnection?.()
@@ -86,104 +87,133 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   isBusy: false,
 
   bootstrap: async () => {
+    const gen = ++bootstrapGeneration
     set({ phase: 'bootstrapping', bootMessage: null })
 
-    const [savedCreds, savedPasscode, lockState, sessionMeta, storageTarget, hostingRelayUrl] =
-      await Promise.all([
-        idbVault.get('apiCredentials'),
-        idbVault.get('passcode'),
-        idbVault.get('lockState'),
-        idbVault.get('sessionMeta'),
-        idbVault.get('storageTarget'),
-        idbVault.get('hostingRelayUrl'),
-      ])
+    try {
+      const [savedCreds, savedPasscode, lockState, sessionMeta, storageTarget, hostingRelayUrl] =
+        await Promise.all([
+          idbVault.get('apiCredentials'),
+          idbVault.get('passcode'),
+          idbVault.get('lockState'),
+          idbVault.get('sessionMeta'),
+          idbVault.get('storageTarget'),
+          idbVault.get('hostingRelayUrl'),
+        ])
 
-    const envDefaults = getEnvDefaultCredentials()
-    const effectiveCreds: ApiCredentials | null =
-      savedCreds ??
-      (envDefaults.hasEnvDefaults && envDefaults.apiId !== null
-        ? {
-            apiId: envDefaults.apiId,
-            apiHash: envDefaults.apiHash,
-            testMode: envDefaults.testMode,
-            updatedAt: Date.now(),
-          }
-        : null)
+      if (gen !== bootstrapGeneration) return
 
-    const hasPasscode = savedPasscode !== null
-    const autoLockMinutes = lockState?.autoLockMinutes ?? 0
+      const envDefaults = getEnvDefaultCredentials()
+      const effectiveCreds: ApiCredentials | null =
+        savedCreds ??
+        (envDefaults.hasEnvDefaults && envDefaults.apiId !== null
+          ? {
+              apiId: envDefaults.apiId,
+              apiHash: envDefaults.apiHash,
+              testMode: envDefaults.testMode,
+              updatedAt: Date.now(),
+            }
+          : null)
 
-    if (!effectiveCreds) {
-      set({
-        phase: 'unauthenticated',
-        credentials: null,
-        hasPasscode,
-        autoLockMinutes,
-        sessionMeta: null,
-      })
-      return
-    }
+      const hasPasscode = savedPasscode !== null
+      const autoLockMinutes = lockState?.autoLockMinutes ?? 0
 
-    set({
-      credentials: effectiveCreds,
-      hasPasscode,
-      autoLockMinutes,
-      sessionMeta,
-      storageTarget,
-      hostingRelayUrl: hostingRelayUrl ?? '',
-    })
-
-    const result = await restoreTelegramSession(effectiveCreds)
-    attachConnectionObserver(set)
-
-    if (result.status === 'authenticated' && result.profile) {
-      const latestMeta = await idbVault.get('sessionMeta')
-      const shouldLock = Boolean(lockState?.locked)
-
-      // Pull account-level target & relay config from Telegram Saved Messages across any device/IP
-      const remoteConfig = await loadAccountConfigFromTelegram().catch(() => null)
-      let nextTarget = storageTarget
-      let nextRelayUrl = hostingRelayUrl ?? ''
-
-      if (remoteConfig) {
-        if (
-          remoteConfig.storageTarget &&
-          (!nextTarget || remoteConfig.updatedAt >= nextTarget.selectedAt)
-        ) {
-          nextTarget = remoteConfig.storageTarget
-          await idbVault.set('storageTarget', nextTarget)
-        }
-        if (remoteConfig.hostingRelayUrl && !nextRelayUrl) {
-          nextRelayUrl = remoteConfig.hostingRelayUrl
-          await idbVault.set('hostingRelayUrl', nextRelayUrl)
-        }
+      if (!effectiveCreds) {
+        clearDriveRuntimeCache()
+        clearAccountConfigCache()
+        clearStorageTargetCache()
+        set({
+          phase: 'unauthenticated',
+          credentials: null,
+          hasPasscode,
+          autoLockMinutes,
+          sessionMeta: null,
+        })
+        return
       }
 
       set({
-        phase: shouldLock ? 'locked' : 'authenticated',
-        profile: result.profile,
-        sessionMeta: latestMeta,
-        storageTarget: nextTarget,
-        hostingRelayUrl: nextRelayUrl,
-        bootMessage: null,
+        credentials: effectiveCreds,
+        hasPasscode,
+        autoLockMinutes,
+        sessionMeta,
+        storageTarget,
+        hostingRelayUrl: hostingRelayUrl ?? '',
       })
-      return
-    }
 
-    if (result.status === 'offline') {
+      const result = await restoreTelegramSession(effectiveCreds)
+      if (gen !== bootstrapGeneration) return
+      attachConnectionObserver(set)
+
+      if (result.status === 'authenticated' && result.profile) {
+        const latestMeta = await idbVault.get('sessionMeta')
+        if (gen !== bootstrapGeneration) return
+        const shouldLock = Boolean(lockState?.locked)
+
+        // Pull account-level target & relay config from Telegram Saved Messages across any device/IP
+        const remoteConfig = await loadAccountConfigFromTelegram().catch(() => null)
+        if (gen !== bootstrapGeneration) return
+        let nextTarget = storageTarget
+        let nextRelayUrl = hostingRelayUrl ?? ''
+
+        if (remoteConfig) {
+          if (
+            remoteConfig.storageTarget &&
+            (!nextTarget || remoteConfig.updatedAt >= nextTarget.selectedAt)
+          ) {
+            nextTarget = remoteConfig.storageTarget
+            await idbVault.set('storageTarget', nextTarget)
+          }
+          if (
+            remoteConfig.hostingRelayUrl &&
+            (!nextRelayUrl || remoteConfig.updatedAt >= (storageTarget?.selectedAt ?? 0))
+          ) {
+            nextRelayUrl = remoteConfig.hostingRelayUrl
+            await idbVault.set('hostingRelayUrl', nextRelayUrl)
+          }
+        }
+
+        if (gen !== bootstrapGeneration) return
+        set({
+          phase: shouldLock ? 'locked' : 'authenticated',
+          profile: result.profile,
+          sessionMeta: latestMeta,
+          storageTarget: nextTarget,
+          hostingRelayUrl: nextRelayUrl,
+          bootMessage: null,
+        })
+        return
+      }
+
+      if (result.status === 'offline') {
+        set({
+          phase: 'offline_recovery',
+          bootMessage: result.message ?? 'Offline — unable to reach Telegram servers.',
+        })
+        return
+      }
+
+      clearDriveRuntimeCache()
+      clearAccountConfigCache()
+      clearStorageTargetCache()
       set({
-        phase: 'offline_recovery',
-        bootMessage: result.message ?? 'Offline — unable to reach Telegram servers.',
+        phase: 'unauthenticated',
+        profile: null,
+        sessionMeta: null,
+        bootMessage: result.status === 'revoked' ? (result.message ?? null) : null,
       })
-      return
+    } catch (err) {
+      if (gen !== bootstrapGeneration) return
+      clearDriveRuntimeCache()
+      clearAccountConfigCache()
+      clearStorageTargetCache()
+      set({
+        phase: 'unauthenticated',
+        profile: null,
+        sessionMeta: null,
+        bootMessage: err instanceof Error ? err.message : 'Unable to restore session.',
+      })
     }
-
-    set({
-      phase: 'unauthenticated',
-      profile: null,
-      sessionMeta: null,
-      bootMessage: result.status === 'revoked' ? (result.message ?? null) : null,
-    })
   },
 
   saveCredentials: async (creds) => {
@@ -223,6 +253,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   completeLogin: async (profile) => {
+    bootstrapGeneration += 1
     attachConnectionObserver(set)
     const sessionMeta = await idbVault.get('sessionMeta')
     await idbVault.set('lockState', {
@@ -265,9 +296,13 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   refreshProfile: async () => {
     const client = getActiveTelegramClient()
     if (!client) return
-    const me = await client.getMe()
-    const profile = await buildTelegramProfile(client, me)
-    set({ profile })
+    try {
+      const me = await client.getMe()
+      const profile = await buildTelegramProfile(client, me)
+      set({ profile })
+    } catch {
+      // Ignore transient profile refresh failures
+    }
   },
 
   setConnectionState: (connectionState) => {
@@ -340,6 +375,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   },
 
   disconnect: async (options) => {
+    bootstrapGeneration += 1
     const revokeRemote = options?.revokeRemote ?? true
     const clearCredentials = options?.clearCredentials ?? false
     set({ isBusy: true })
@@ -350,7 +386,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       clearDriveRuntimeCache()
       clearAccountConfigCache()
       clearStorageTargetCache()
-      void clearAllPersistentMediaCache()
+      await clearAllPersistentMediaCache().catch(() => undefined)
       await revokeAndDisconnectSession(revokeRemote)
       if (clearCredentials) {
         await idbVault.remove('apiCredentials')

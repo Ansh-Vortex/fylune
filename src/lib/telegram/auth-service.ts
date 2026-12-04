@@ -159,6 +159,8 @@ export async function resendPhoneLoginCode(
   abortSignal?: AbortSignal,
 ): Promise<SentCodeInfo> {
   const client = await getOrCreateTelegramClient(creds)
+  await client.prepare()
+  await client.connect()
   const result = await client.resendCode({ phone, phoneCodeHash, abortSignal })
   return {
     phone,
@@ -175,6 +177,8 @@ export async function verifyPhoneLoginCode(
   abortSignal?: AbortSignal,
 ): Promise<VerifyCodeResult> {
   const client = await getOrCreateTelegramClient(creds)
+  await client.prepare()
+  await client.connect()
 
   try {
     const user = await client.signIn({
@@ -208,6 +212,8 @@ export async function verifyTwoFactorPassword(
   abortSignal?: AbortSignal,
 ): Promise<TelegramProfile> {
   const client = await getOrCreateTelegramClient(creds)
+  await client.prepare()
+  await client.connect()
   const user = await client.checkPassword({ password, abortSignal })
   const profile = await buildTelegramProfile(client, user)
   await idbVault.set('sessionMeta', {

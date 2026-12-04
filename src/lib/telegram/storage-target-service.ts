@@ -65,6 +65,7 @@ export async function listAvailableStorageTargets(options?: {
   const runFetch = async (): Promise<AvailableStorageDialog[]> => {
     const results: AvailableStorageDialog[] = [SAVED_MESSAGES_DIALOG]
     const seenIds = new Set<number | 'me'>(['me'])
+    let finishedOrTimedOut = false
 
     const collectTask = (async () => {
       for await (const dialog of client.iterDialogs({
@@ -72,6 +73,7 @@ export async function listAvailableStorageTargets(options?: {
         chunkSize: 50,
         archived: 'keep',
       })) {
+        if (finishedOrTimedOut) break
         const peer = dialog.peer
         if (seenIds.has(peer.id)) continue
 
@@ -125,11 +127,11 @@ export async function listAvailableStorageTargets(options?: {
           })
         }
 
-        if (results.length <= 20 || results.length % 10 === 0) {
+        if (!finishedOrTimedOut && (results.length <= 20 || results.length % 10 === 0)) {
           options?.onProgress?.([...results])
         }
       }
-      return results
+      return [...results]
     })()
 
     try {
@@ -138,13 +140,15 @@ export async function listAvailableStorageTargets(options?: {
         10000,
         'Loading chats timed out — showing Saved Messages and any chats loaded so far.',
       )
+      finishedOrTimedOut = true
       cachedDialogs = completed
       return completed
     } catch (err) {
-      // If partial channels already loaded before timeout, return them gracefully alongside error if only Saved Messages loaded
+      finishedOrTimedOut = true
       if (results.length > 1) {
-        cachedDialogs = results
-        return results
+        const snapshot = [...results]
+        cachedDialogs = snapshot
+        return snapshot
       }
       throw err
     }

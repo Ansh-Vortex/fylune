@@ -67,6 +67,7 @@ export function CommandPalette({
 
   const [query, setQuery] = React.useState('')
   const [activeIndex, setActiveIndex] = React.useState(0)
+  const itemRefs = React.useRef<Array<HTMLButtonElement | null>>([])
 
   const handleOpenChange = (next: boolean) => {
     if (!next) {
@@ -134,7 +135,7 @@ export function CommandPalette({
         group: 'Workspace',
         label: 'Change Telegram Storage Target',
         icon: <HardDrive className="h-4 w-4 text-muted-foreground" />,
-        onSelect: () => setTargetPickerOpen(true),
+        onSelect: () => window.setTimeout(() => setTargetPickerOpen(true), 20),
       },
       {
         id: 'ws-list',
@@ -176,7 +177,7 @@ export function CommandPalette({
         label: 'Keyboard Shortcuts',
         hint: '?',
         icon: <Keyboard className="h-4 w-4 text-muted-foreground" />,
-        onSelect: () => onOpenShortcuts(),
+        onSelect: () => window.setTimeout(() => onOpenShortcuts(), 20),
       },
       {
         id: 'acc-lock',
@@ -187,7 +188,7 @@ export function CommandPalette({
           if (hasPasscode) {
             void lockApp()
           } else {
-            onRequestLockSetup()
+            window.setTimeout(() => onRequestLockSetup(), 20)
           }
         },
       },
@@ -240,6 +241,11 @@ export function CommandPalette({
   ])
 
   const clampedIndex = actions.length > 0 ? Math.min(activeIndex, actions.length - 1) : 0
+
+  React.useEffect(() => {
+    if (!open) return
+    itemRefs.current[clampedIndex]?.scrollIntoView({ block: 'nearest' })
+  }, [clampedIndex, open])
 
   const execute = (action: CommandAction | undefined) => {
     if (!action) return
@@ -298,6 +304,9 @@ export function CommandPalette({
               return (
                 <button
                   key={action.id}
+                  ref={(el) => {
+                    itemRefs.current[index] = el
+                  }}
                   type="button"
                   onMouseEnter={() => setActiveIndex(index)}
                   onClick={() => execute(action)}

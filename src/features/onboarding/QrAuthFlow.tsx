@@ -41,24 +41,33 @@ export function QrAuthFlow({
 
   const abortRef = React.useRef<AbortController | null>(null)
   const passwordResolverRef = React.useRef<((password: string) => void) | null>(null)
+  const passwordRejectorRef = React.useRef<((reason?: unknown) => void) | null>(null)
+
+  const settlePendingPassword = React.useCallback(() => {
+    const reject = passwordRejectorRef.current
+    passwordResolverRef.current = null
+    passwordRejectorRef.current = null
+    reject?.(new DOMException('Aborted', 'AbortError'))
+  }, [])
 
   const cancelAuth = React.useCallback(() => {
     abortRef.current?.abort()
     abortRef.current = null
-    passwordResolverRef.current = null
+    settlePendingPassword()
     setTwoFactorPassword('')
     setTwoFactorError(null)
     setIsVerifyingPassword(false)
     setStep('idle')
     setQrSvg('')
     setExpiresAt(null)
-  }, [])
+  }, [settlePendingPassword])
 
   React.useEffect(() => {
     return () => {
       abortRef.current?.abort()
+      settlePendingPassword()
     }
-  }, [])
+  }, [settlePendingPassword])
 
   React.useEffect(() => {
     if (!expiresAt || step !== 'displaying_qr') return
@@ -75,6 +84,7 @@ export function QrAuthFlow({
     if (!credentials || !hasAcceptedDisclosure) return
 
     abortRef.current?.abort()
+    settlePendingPassword()
     const controller = new AbortController()
     abortRef.current = controller
 
@@ -88,6 +98,7 @@ export function QrAuthFlow({
         credentials,
         {
           onQrUrl: (url, expires) => {
+            if (abortRef.current !== controller || controller.signal.aborted) return
             setExpiresAt(expires)
             setStep('displaying_qr')
             void QRCode.toString(url, {
@@ -98,24 +109,32 @@ export function QrAuthFlow({
                 dark: '#09090b',
                 light: '#ffffff',
               },
-            }).then((svg) => {
-              if (!controller.signal.aborted) {
-                setQrSvg(svg)
-              }
             })
+              .then((svg) => {
+                if (abortRef.current === controller && !controller.signal.aborted) {
+                  setQrSvg(svg)
+                }
+              })
+              .catch(() => undefined)
           },
           onQrScanned: () => {
+            if (abortRef.current !== controller || controller.signal.aborted) return
             setStep('scanned')
           },
           requestTwoFactorPassword: (hint) => {
+            if (abortRef.current !== controller || controller.signal.aborted) {
+              return Promise.reject(new DOMException('Aborted', 'AbortError'))
+            }
             setTwoFactorHint(hint)
             setIsVerifyingPassword(false)
             setStep('two_factor')
-            return new Promise<string>((resolve) => {
+            return new Promise<string>((resolve, reject) => {
               passwordResolverRef.current = resolve
+              passwordRejectorRef.current = reject
             })
           },
           onInvalidTwoFactorPassword: () => {
+            if (abortRef.current !== controller || controller.signal.aborted) return
             setIsVerifyingPassword(false)
             setTwoFactorError('Incorrect two-step verification password. Please try again.')
             setTwoFactorPassword('')
@@ -124,10 +143,11 @@ export function QrAuthFlow({
         controller.signal,
       )
 
-      if (!controller.signal.aborted) {
+      if (abortRef.current === controller && !controller.signal.aborted) {
         await onAuthenticated(profile)
       }
     } catch (err) {
+      if (abortRef.current !== controller) return
       if (controller.signal.aborted) {
         setStep('idle')
         return
@@ -149,6 +169,7 @@ export function QrAuthFlow({
     setIsVerifyingPassword(true)
     const resolve = passwordResolverRef.current
     passwordResolverRef.current = null
+    passwordRejectorRef.current = null
     resolve(twoFactorPassword)
   }
 

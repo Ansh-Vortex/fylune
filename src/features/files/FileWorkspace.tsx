@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
+import { toast } from 'sonner'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -162,11 +163,6 @@ export function FileWorkspace() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (isEditableFocused()) return
 
-      if (e.key === '/') {
-        e.preventDefault()
-        searchInputRef.current?.focus()
-        return
-      }
       if (e.key === 'Escape' && selectedIds.length > 0) {
         if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return
         clearSelection()
@@ -174,6 +170,12 @@ export function FileWorkspace() {
       }
 
       if (viewerItemId || document.querySelector('[role="dialog"], [role="alertdialog"]')) return
+
+      if (e.key === '/') {
+        e.preventDefault()
+        searchInputRef.current?.focus()
+        return
+      }
 
       const hasNativeTextSelection = Boolean(window.getSelection()?.toString())
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
@@ -226,14 +228,18 @@ export function FileWorkspace() {
 
       if (clipboard) {
         e.preventDefault()
-        void pasteFromClipboard(currentFolderId)
+        void pasteFromClipboard(currentFolderId).catch((err) => {
+          toast.error(err instanceof Error ? err.message : 'Unable to paste items.')
+        })
         return
       }
 
       if (text) {
         e.preventDefault()
         const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')
-        void createTextFile(`pasted-${stamp}.txt`, text, currentFolderId)
+        void createTextFile(`pasted-${stamp}.txt`, text, currentFolderId).catch((err) => {
+          toast.error(err instanceof Error ? err.message : 'Unable to save pasted text.')
+        })
       }
     }
 
@@ -250,22 +256,25 @@ export function FileWorkspace() {
   ])
 
   const handleUniversalPasteClick = async () => {
-    if (clipboard) {
-      await pasteFromClipboard(currentFolderId)
-      return
+    try {
+      if (clipboard) {
+        await pasteFromClipboard(currentFolderId)
+        return
+      }
+      const { files, text } = await readOsClipboardForPaste()
+      if (files.length > 0) {
+        await uploadFiles(files.map((file) => ({ file })))
+        return
+      }
+      if (text) {
+        const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')
+        await createTextFile(`pasted-${stamp}.txt`, text, currentFolderId)
+        return
+      }
+      toast.info('Copy a file, screenshot, or text from your computer, or copy items inside Fylune first.')
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Unable to paste from clipboard.')
     }
-    const { files, text } = await readOsClipboardForPaste()
-    if (files.length > 0) {
-      await uploadFiles(files.map((file) => ({ file })))
-      return
-    }
-    if (text) {
-      const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')
-      await createTextFile(`pasted-${stamp}.txt`, text, currentFolderId)
-      return
-    }
-    const { toast } = await import('sonner')
-    toast.info('Nothing found on clipboard. Press Ctrl+V anywhere here to paste files or screenshots.')
   }
 
   const breadcrumbs = React.useMemo(

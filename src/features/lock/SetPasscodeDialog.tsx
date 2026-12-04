@@ -64,6 +64,8 @@ export function SetPasscodeDialog({
       } else {
         toast.success(hasPasscode ? 'Local lock passcode updated' : 'Local lock passcode enabled')
       }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to save passcode.')
     } finally {
       setSaving(false)
     }
@@ -122,7 +124,7 @@ export function SetPasscodeDialog({
           )}
 
           <DialogFooter className="pt-2">
-            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+            <Button type="button" variant="outline" onClick={() => handleOpenChange(false)}>
               Cancel
             </Button>
             <Button type="submit" disabled={saving}>

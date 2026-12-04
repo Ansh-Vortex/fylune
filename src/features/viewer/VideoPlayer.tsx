@@ -39,12 +39,15 @@ export function VideoPlayer({ src, title }: VideoPlayerProps) {
   const [muted, setMuted] = React.useState(false)
   const [speedIdx, setSpeedIdx] = React.useState(1)
   const [isFullscreen, setIsFullscreen] = React.useState(false)
+  const [mediaError, setMediaError] = React.useState<string | null>(null)
 
   const togglePlay = React.useCallback(() => {
     const vid = videoRef.current
     if (!vid) return
     if (vid.paused) {
-      void vid.play()
+      void vid.play().catch(() => {
+        setMediaError('Browser playback could not start for this video codec or container.')
+      })
     } else {
       vid.pause()
     }
@@ -61,9 +64,9 @@ export function VideoPlayer({ src, title }: VideoPlayerProps) {
     const el = containerRef.current
     if (!el) return
     if (!document.fullscreenElement) {
-      void el.requestFullscreen()
+      void el.requestFullscreen?.().catch(() => undefined)
     } else {
-      void document.exitFullscreen()
+      void document.exitFullscreen?.().catch(() => undefined)
     }
   }, [])
 
@@ -77,16 +80,29 @@ export function VideoPlayer({ src, title }: VideoPlayerProps) {
 
   React.useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return
+      if (e.altKey || e.ctrlKey || e.metaKey) return
+      const target = e.target
+      if (
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement ||
+        target instanceof HTMLButtonElement ||
+        target instanceof HTMLAnchorElement ||
+        (target instanceof HTMLElement &&
+          (target.isContentEditable || target.getAttribute('role') === 'slider'))
+      ) {
+        return
+      }
       const vid = videoRef.current
       if (!vid) return
 
+      const maxDuration = Number.isFinite(vid.duration) ? vid.duration : 0
       if (e.key === ' ' || e.key.toLowerCase() === 'k') {
         e.preventDefault()
         togglePlay()
       } else if (e.key === 'ArrowRight') {
         e.preventDefault()
-        vid.currentTime = Math.min(vid.duration || 0, vid.currentTime + 5)
+        vid.currentTime = Math.min(maxDuration, vid.currentTime + 5)
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault()
         vid.currentTime = Math.max(0, vid.currentTime - 5)
@@ -132,9 +148,9 @@ export function VideoPlayer({ src, title }: VideoPlayerProps) {
     const vid = videoRef.current
     if (!vid || !document.pictureInPictureEnabled) return
     if (document.pictureInPictureElement) {
-      void document.exitPictureInPicture()
+      void document.exitPictureInPicture?.().catch(() => undefined)
     } else {
-      void vid.requestPictureInPicture()
+      void vid.requestPictureInPicture?.().catch(() => undefined)
     }
   }
 
@@ -144,19 +160,34 @@ export function VideoPlayer({ src, title }: VideoPlayerProps) {
       className="flex flex-col overflow-hidden rounded-lg border border-border bg-black"
     >
       <div className="relative flex max-h-[65vh] min-h-[280px] flex-1 items-center justify-center bg-black">
-        <video
-          ref={videoRef}
-          src={src || undefined}
-          aria-label={title}
-          playsInline
-          onClick={togglePlay}
-          onPlay={() => setPlaying(true)}
-          onPause={() => setPlaying(false)}
-          onEnded={() => setPlaying(false)}
-          onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
-          onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
-          className="max-h-[65vh] w-full cursor-pointer object-contain"
-        />
+        {mediaError ? (
+          <div className="px-6 text-center text-zinc-200">
+            <p className="text-[13.5px] font-medium">{mediaError}</p>
+            <p className="mt-1 text-[12px] text-zinc-400">
+              Your browser may not support this video codec natively. Use Download to play locally.
+            </p>
+          </div>
+        ) : (
+          <video
+            ref={videoRef}
+            src={src || undefined}
+            aria-label={title}
+            playsInline
+            onClick={togglePlay}
+            onPlay={() => setPlaying(true)}
+            onPause={() => setPlaying(false)}
+            onEnded={() => setPlaying(false)}
+            onError={() =>
+              setMediaError('Unable to decode this video stream inside the browser.')
+            }
+            onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+            onLoadedMetadata={(e) => {
+              const d = e.currentTarget.duration
+              setDuration(Number.isFinite(d) ? d : 0)
+            }}
+            className="max-h-[65vh] w-full cursor-pointer object-contain"
+          />
+        )}
       </div>
 
       {/* Controls bar */}
@@ -165,7 +196,7 @@ export function VideoPlayer({ src, title }: VideoPlayerProps) {
           type="range"
           aria-label="Seek video timeline"
           min={0}
-          max={duration || 0}
+          max={Number.isFinite(duration) ? duration : 0}
           step={0.1}
           value={currentTime}
           onChange={handleSeek}

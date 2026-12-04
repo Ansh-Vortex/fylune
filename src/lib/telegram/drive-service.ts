@@ -35,10 +35,12 @@ const MAX_TEXT_MANIFEST_CHARS = 3700
 
 const liveMessages = new Map<number, Message>()
 const thumbCache = new Map<number, string>()
+const inFlightThumbs = new Map<number, Promise<string | null>>()
 let activeManifestMessageId: number | null = null
 let activeManifestKind: 'text' | 'document' | null = null
 let activeTargetKey: string | null = null
 let activeAccountUserId = 0
+let manifestPersistQueue: Promise<void> = Promise.resolve()
 
 function makeTargetKey(target: StorageTarget): string {
   return String(target.peerId)
@@ -46,6 +48,7 @@ function makeTargetKey(target: StorageTarget): string {
 
 export function clearDriveRuntimeCache(): void {
   liveMessages.clear()
+  inFlightThumbs.clear()
   clearMemoryMediaCache()
   for (const url of thumbCache.values()) {
     URL.revokeObjectURL(url)
@@ -270,8 +273,6 @@ export async function syncTelegramDrive(
   if (activeTargetKey !== key) {
     clearDriveRuntimeCache()
     activeTargetKey = key
-  } else {
-    liveMessages.clear()
   }
 
   // Ensure peer access hash is known on a fresh browser/device
@@ -310,6 +311,7 @@ export async function syncTelegramDrive(
 
   const limit = options?.limit ?? 1000
   const mediaMessages: Message[] = []
+  const nextLiveMessages = new Map<number, Message>()
 
   for await (const msg of client.iterHistory(target.peerId, { limit })) {
     if (msg.text.startsWith(ACCOUNT_TAG)) {
@@ -327,8 +329,23 @@ export async function syncTelegramDrive(
     }
 
     if (msg.media) {
-      liveMessages.set(msg.id, msg)
+      nextLiveMessages.set(msg.id, msg)
       mediaMessages.push(msg)
+    }
+  }
+
+  if (activeTargetKey !== key) {
+    throw new Error('Storage target changed during sync.')
+  }
+
+  liveMessages.clear()
+  for (const [id, msg] of nextLiveMessages.entries()) {
+    liveMessages.set(id, msg)
+  }
+  for (const [thumbId, url] of thumbCache.entries()) {
+    if (!nextLiveMessages.has(thumbId)) {
+      URL.revokeObjectURL(url)
+      thumbCache.delete(thumbId)
     }
   }
 
@@ -366,7 +383,7 @@ export async function syncTelegramDrive(
   }
 }
 
-export async function persistDriveManifest(
+async function performPersistDriveManifest(
   target: StorageTarget,
   manifest: DriveManifest,
 ): Promise<void> {
@@ -429,6 +446,17 @@ export async function persistDriveManifest(
   } catch {
     // Local IndexedDB manifest already saved; non-fatal if remote sync is rate-limited
   }
+}
+
+export function persistDriveManifest(
+  target: StorageTarget,
+  manifest: DriveManifest,
+): Promise<void> {
+  const nextRun = manifestPersistQueue
+    .catch(() => undefined)
+    .then(() => performPersistDriveManifest(target, manifest))
+  manifestPersistQueue = nextRun
+  return nextRun
 }
 
 export function getLiveMessage(messageId: number | undefined): Message | null {
@@ -586,13 +614,17 @@ export async function downloadDriveItemBytes(params: {
   return output
 }
 
-export async function loadItemThumbnailUrl(messageId: number): Promise<string | null> {
+export function loadItemThumbnailUrl(messageId: number): Promise<string | null> {
   const existing = thumbCache.get(messageId)
-  if (existing) return existing
+  if (existing) return Promise.resolve(existing)
+
+  const pending = inFlightThumbs.get(messageId)
+  if (pending) return pending
 
   const client = getActiveTelegramClient()
   const msg = liveMessages.get(messageId)
-  if (!client || !msg || !msg.media) return null
+  const startTargetKey = activeTargetKey
+  if (!client || !msg || !msg.media) return Promise.resolve(null)
 
   const media = msg.media
   let thumb: Thumbnail | null = null
@@ -611,17 +643,33 @@ export async function loadItemThumbnailUrl(messageId: number): Promise<string | 
       null
   }
 
-  if (!thumb) return null
+  if (!thumb) return Promise.resolve(null)
 
-  try {
-    const bytes = await client.downloadAsBuffer(thumb)
-    if (bytes.byteLength === 0) return null
-    const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: 'image/jpeg' }))
-    thumbCache.set(messageId, url)
-    return url
-  } catch {
-    return null
-  }
+  const selectedThumb = thumb
+  const loadPromise = (async () => {
+    try {
+      const bytes = await client.downloadAsBuffer(selectedThumb)
+      if (
+        bytes.byteLength === 0 ||
+        activeTargetKey !== startTargetKey ||
+        !liveMessages.has(messageId)
+      ) {
+        return null
+      }
+      const prev = thumbCache.get(messageId)
+      if (prev) return prev
+      const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: 'image/jpeg' }))
+      thumbCache.set(messageId, url)
+      return url
+    } catch {
+      return null
+    } finally {
+      inFlightThumbs.delete(messageId)
+    }
+  })()
+
+  inFlightThumbs.set(messageId, loadPromise)
+  return loadPromise
 }
 
 export async function duplicateMessageInTarget(

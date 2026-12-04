@@ -41,6 +41,8 @@ export function TextCodeViewer({
     try {
       await onSaveToTelegram(draft)
       setEditing(false)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Unable to save file changes.')
     } finally {
       setSaving(false)
     }

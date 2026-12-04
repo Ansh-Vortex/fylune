@@ -55,44 +55,50 @@ export function StorageTargetPickerBody({ onSelected }: StorageTargetPickerBodyP
   const [creatingChannel, setCreatingChannel] = React.useState(false)
   const [channelTitle, setChannelTitle] = React.useState('Fylune Cloud Drive')
   const [submitting, setSubmitting] = React.useState(false)
+  const loadGenRef = React.useRef(0)
 
   const loadTargets = React.useCallback(async (forceRefresh = false) => {
+    const gen = ++loadGenRef.current
     setLoading(true)
     setError(null)
     try {
       const list = await listAvailableStorageTargets({
         forceRefresh,
-        onProgress: (partial) => setTargets(partial),
+        onProgress: (partial) => {
+          if (gen === loadGenRef.current) setTargets(partial)
+        },
       })
+      if (gen !== loadGenRef.current) return
       setTargets(list)
     } catch (err) {
+      if (gen !== loadGenRef.current) return
       setError(mapTelegramError(err).message)
     } finally {
-      setLoading(false)
+      if (gen === loadGenRef.current) setLoading(false)
     }
   }, [])
 
   React.useEffect(() => {
-    let active = true
+    const gen = ++loadGenRef.current
     listAvailableStorageTargets({
       onProgress: (partial) => {
-        if (active) setTargets(partial)
+        if (gen === loadGenRef.current) setTargets(partial)
       },
     })
       .then((list) => {
-        if (!active) return
+        if (gen !== loadGenRef.current) return
         setTargets(list)
         setError(null)
       })
       .catch((err) => {
-        if (!active) return
+        if (gen !== loadGenRef.current) return
         setError(mapTelegramError(err).message)
       })
       .finally(() => {
-        if (active) setLoading(false)
+        if (gen === loadGenRef.current) setLoading(false)
       })
     return () => {
-      active = false
+      loadGenRef.current += 1
     }
   }, [])
 
@@ -125,6 +131,8 @@ export function StorageTargetPickerBody({ onSelected }: StorageTargetPickerBodyP
     setSubmitting(true)
     try {
       await onSelected(toStorageTarget(dialog))
+    } catch (err) {
+      toast.error(mapTelegramError(err).message)
     } finally {
       setSubmitting(false)
     }
@@ -211,7 +219,7 @@ export function StorageTargetPickerBody({ onSelected }: StorageTargetPickerBodyP
           />
         </div>
 
-        <div className="flex items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1">
           {(
             [
               { id: 'all', label: 'All' },
