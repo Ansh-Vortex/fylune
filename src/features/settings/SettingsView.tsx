@@ -2,12 +2,16 @@ import * as React from 'react'
 import {
   Bot,
   ChevronsUpDown,
+  Copy,
   Database,
+  ExternalLink,
   Eye,
   EyeOff,
   Globe,
   HardDrive,
   KeyRound,
+  Link2,
+  Loader2,
   Lock,
   LogOut,
   Monitor,
@@ -58,9 +62,16 @@ import {
 } from '@/lib/files/media-cache'
 import {
   checkHostingRelayHealth,
+  normalizeHostingOrigin,
   verifyAndSealBotToken,
   type RelayHealthStatus,
 } from '@/lib/files/hosting-utils'
+import { buildShortShareUrl } from '@/lib/files/share-bundle'
+import {
+  deleteTelegramMessagesPermanently,
+  listPublishedShareLinks,
+  type PublishedShareRecord,
+} from '@/lib/telegram/drive-service'
 import { formatBytes, formatExactDateTime, getInitials } from '@/lib/utils'
 import { useAuthStore } from '@/stores/useAuthStore'
 import { useWorkspaceStore } from '@/stores/useWorkspaceStore'
@@ -108,6 +119,11 @@ export function SettingsView() {
     null,
   )
   const [clearingCache, setClearingCache] = React.useState(false)
+  const [publishedShares, setPublishedShares] = React.useState<PublishedShareRecord[]>([])
+  const [sharesLoaded, setSharesLoaded] = React.useState(false)
+  const [loadingShares, setLoadingShares] = React.useState(false)
+  const [revokingShareId, setRevokingShareId] = React.useState<number | null>(null)
+  const [sealedTokenForLinks, setSealedTokenForLinks] = React.useState<string | null>(null)
 
   React.useEffect(() => {
     let active = true
@@ -251,6 +267,70 @@ export function SettingsView() {
     } finally {
       setSavingBot(false)
     }
+  }
+
+  const handleLoadShortLinks = async () => {
+    if (!storageTarget || storageTarget.peerId === 'me') return
+    setLoadingShares(true)
+    try {
+      const origin = normalizeHostingOrigin(hostingRelayUrl)
+      const [records, health] = await Promise.all([
+        listPublishedShareLinks(storageTarget),
+        checkHostingRelayHealth(origin, botToken),
+      ])
+
+      let nextSealed: string | null = null
+      if (!health.serverConfigured && botToken) {
+        try {
+          const verified = await verifyAndSealBotToken({
+            botToken,
+            checkChatId: String(storageTarget.peerId),
+            baseUrl: origin,
+          })
+          nextSealed = verified.sealedToken
+        } catch {
+          nextSealed = null
+        }
+      }
+
+      setSealedTokenForLinks(nextSealed)
+      setPublishedShares(records)
+      setSharesLoaded(true)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Unable to scan channel for short links.')
+    } finally {
+      setLoadingShares(false)
+    }
+  }
+
+  const handleRevokeShortLink = async (record: PublishedShareRecord) => {
+    if (!storageTarget || !storageTarget.canDeleteMessages) {
+      toast.error('Deleting channel messages is not permitted on this target.')
+      return
+    }
+    setRevokingShareId(record.messageId)
+    try {
+      await deleteTelegramMessagesPermanently(storageTarget, [record.messageId])
+      setPublishedShares((prev) => prev.filter((item) => item.messageId !== record.messageId))
+      toast.success(`Revoked short link "${record.title}"`)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Unable to revoke short link.')
+    } finally {
+      setRevokingShareId(null)
+    }
+  }
+
+  const buildShortUrlForRecord = (record: PublishedShareRecord): string => {
+    const customOrigin = hostingRelayUrl.trim() ? normalizeHostingOrigin(hostingRelayUrl) : ''
+    return buildShortShareUrl({
+      pointer: {
+        c: record.chatId,
+        m: record.messageId,
+        ...(sealedTokenForLinks ? { bt: sealedTokenForLinks } : {}),
+        ...(customOrigin ? { r: customOrigin } : {}),
+      },
+      baseUrl: hostingRelayUrl || undefined,
+    }).url
   }
 
   const handleRemovePasscode = async (e: React.FormEvent) => {
@@ -525,6 +605,113 @@ export function SettingsView() {
                 </p>
               )}
             </form>
+
+            <div className="space-y-3 p-4">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-border bg-surface-subtle text-foreground">
+                    <Link2 className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0 space-y-1">
+                    <p className="text-[13.5px] font-medium text-foreground">
+                      Published Short Links (/s/p-...)
+                    </p>
+                    <p className="text-[12px] leading-relaxed text-muted-foreground">
+                      Scan your storage channel for active{' '}
+                      <code className="font-mono text-foreground">#fylune_share_v1</code> bundle
+                      posts. Revoking deletes the post from Telegram so the short URL stops loading.
+                    </p>
+                  </div>
+                </div>
+
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={loadingShares || !storageTarget || storageTarget.peerId === 'me'}
+                  onClick={() => void handleLoadShortLinks()}
+                >
+                  {loadingShares ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <RefreshCw className="h-3.5 w-3.5" />
+                  )}
+                  {sharesLoaded ? 'Refresh links' : 'Scan channel'}
+                </Button>
+              </div>
+
+              {storageTarget?.peerId === 'me' ? (
+                <p className="text-[12px] text-muted-foreground">
+                  Short links require a Channel or Group storage target (Saved Messages cannot be
+                  queried publicly by bots).
+                </p>
+              ) : sharesLoaded && publishedShares.length === 0 ? (
+                <p className="text-[12px] text-muted-foreground">
+                  No active <code className="font-mono">#fylune_share_v1</code> short links found in{' '}
+                  {storageTarget?.title}.
+                </p>
+              ) : publishedShares.length > 0 ? (
+                <div className="divide-y divide-border-subtle overflow-hidden rounded-lg border border-border bg-surface-subtle/40">
+                  {publishedShares.map((rec) => {
+                    const url = buildShortUrlForRecord(rec)
+                    const isRevoking = revokingShareId === rec.messageId
+                    return (
+                      <div
+                        key={rec.messageId}
+                        className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-[12px]"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate font-medium text-foreground">{rec.title}</p>
+                          <p className="truncate font-mono text-[11px] text-muted-foreground">
+                            {rec.fileCount !== null ? `${rec.fileCount} files` : 'Bundle'}
+                            {rec.totalBytes !== null ? ` · ${formatBytes(rec.totalBytes)}` : ''} ·{' '}
+                            {formatExactDateTime(new Date(rec.createdAt).toISOString())}
+                          </p>
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              void navigator.clipboard.writeText(url)
+                              toast.success('Copied short share URL')
+                            }}
+                          >
+                            <Copy className="h-3 w-3" />
+                            Copy
+                          </Button>
+                          <Button type="button" size="sm" variant="outline" asChild>
+                            <a href={url} target="_blank" rel="noreferrer">
+                              <ExternalLink className="h-3 w-3" />
+                              Open
+                            </a>
+                          </Button>
+                          {storageTarget?.canDeleteMessages && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={isRevoking}
+                              onClick={() => void handleRevokeShortLink(rec)}
+                              className="text-destructive hover:text-destructive"
+                            >
+                              {isRevoking ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : (
+                                <Trash2 className="h-3 w-3" />
+                              )}
+                              Revoke
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              ) : null}
+            </div>
           </div>
         </section>
 

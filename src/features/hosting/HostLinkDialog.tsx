@@ -602,6 +602,17 @@ export function HostLinkDialog() {
                         }
                       />
 
+                      {activeShortUrl && (
+                        <p className="text-[11px] text-muted-foreground">
+                          Short link backed by <code className="font-mono">#fylune_share_v1</code>{' '}
+                          in your channel. Manage or revoke it anytime in{' '}
+                          <span className="font-medium text-foreground">
+                            Settings &rarr; Public Hosting
+                          </span>
+                          .
+                        </p>
+                      )}
+
                       {showQr && qrSvg && (
                         <div className="flex flex-col items-center gap-2 rounded-lg border border-border bg-background p-3 text-center">
                           <div

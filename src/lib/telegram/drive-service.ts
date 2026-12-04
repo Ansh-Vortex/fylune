@@ -7,11 +7,7 @@ import {
   Voice,
   type Message,
 } from '@mtcute/web'
-import {
-  extractExtension,
-  inferFileCategory,
-  type DriveItem,
-} from '@/features/files/types'
+import { type DriveItem } from '@/features/files/types'
 import { guessMimeFromName } from '@/lib/files/archive-utils'
 import {
   clearAllPersistentMediaCache,
@@ -28,11 +24,21 @@ import {
   type StorageTarget,
 } from '@/lib/storage/idb-vault'
 import { getActiveTelegramClient } from './client-manager'
+import {
+  ACCOUNT_TAG,
+  INDEX_FILENAME,
+  INDEX_TAG,
+  MAX_TEXT_MANIFEST_CHARS,
+  applyManifestToMediaEntries,
+  emptyManifest,
+  parseManifestJson,
+  parsePublishedShareBundleText,
+  selectPreferredManifest,
+  type PublishedShareRecord,
+  type RawTelegramMediaEntry,
+} from './drive-index'
 
-const INDEX_TAG = '#fylune_index_v1'
-const ACCOUNT_TAG = '#fylune_account_v1'
-const INDEX_FILENAME = 'fylune-index.json'
-const MAX_TEXT_MANIFEST_CHARS = 3700
+export type { PublishedShareRecord } from './drive-index'
 
 const liveMessages = new Map<number, Message>()
 const thumbCache = new Map<number, string>()
@@ -63,34 +69,7 @@ export function clearDriveRuntimeCache(): void {
 
 export { clearAllPersistentMediaCache }
 
-function emptyManifest(): DriveManifest {
-  return {
-    v: 1,
-    folders: [],
-    overrides: {},
-    updatedAt: Date.now(),
-  }
-}
 
-function parseManifestJson(raw: string): DriveManifest | null {
-  try {
-    const trimmed = raw.startsWith(INDEX_TAG)
-      ? raw.slice(INDEX_TAG.length).trim()
-      : raw.trim()
-    const parsed = JSON.parse(trimmed) as Partial<DriveManifest>
-    if (parsed && parsed.v === 1 && Array.isArray(parsed.folders) && typeof parsed.overrides === 'object' && parsed.overrides !== null) {
-      return {
-        v: 1,
-        folders: parsed.folders,
-        overrides: parsed.overrides,
-        updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now(),
-      }
-    }
-    return null
-  } catch {
-    return null
-  }
-}
 
 function safeMessageLink(msg: Message, target: StorageTarget): string | null {
   if (target.kind !== 'channel' && target.kind !== 'supergroup' && target.kind !== 'group') {
@@ -103,11 +82,10 @@ function safeMessageLink(msg: Message, target: StorageTarget): string | null {
   }
 }
 
-function messageToDriveItem(
+function messageToRawMediaEntry(
   msg: Message,
   target: StorageTarget,
-  manifest: DriveManifest,
-): DriveItem | null {
+): RawTelegramMediaEntry | null {
   const media = msg.media
   if (!media) return null
 
@@ -120,6 +98,9 @@ function messageToDriveItem(
 
   if (media instanceof Document) {
     if (media.fileName === INDEX_FILENAME && msg.text.startsWith(INDEX_TAG)) {
+      return null
+    }
+    if (media.fileName === 'fylune-share.json' && msg.text.startsWith(SHARE_POST_TAG)) {
       return null
     }
     rawName = media.fileName || `document-${msg.id}`
@@ -152,33 +133,32 @@ function messageToDriveItem(
     return null
   }
 
-  const override = manifest.overrides[String(msg.id)]
-  const finalName = override?.name?.trim() || rawName
-  const extension = extractExtension(finalName)
-  const category = inferFileCategory(finalName, mimeType)
   const isoDate = msg.date.toISOString()
 
   return {
-    id: `msg-${msg.id}`,
     messageId: msg.id,
-    parentId: override?.parentId ?? null,
-    name: finalName,
-    category,
-    extension,
+    rawName,
     mimeType,
     sizeBytes,
-    createdAt: isoDate,
-    modifiedAt: msg.editDate ? msg.editDate.toISOString() : isoDate,
-    starred: Boolean(override?.starred),
-    shared: target.kind === 'channel' || target.kind === 'supergroup' || target.kind === 'group',
-    trashed: Boolean(override?.trashed),
+    createdAtIso: isoDate,
+    modifiedAtIso: msg.editDate ? msg.editDate.toISOString() : isoDate,
     width,
     height,
     duration,
     thumbUrl: thumbCache.get(msg.id) ?? null,
     telegramLink: safeMessageLink(msg, target),
-    description: override?.description ?? (msg.text && !msg.text.startsWith(INDEX_TAG) ? msg.text : undefined),
+    captionText: msg.text && !msg.text.startsWith(INDEX_TAG) ? msg.text : undefined,
   }
+}
+
+function messageToDriveItem(
+  msg: Message,
+  target: StorageTarget,
+  manifest: DriveManifest,
+): DriveItem | null {
+  const raw = messageToRawMediaEntry(msg, target)
+  if (!raw) return null
+  return applyManifestToMediaEntries([raw], target, manifest)[0] ?? null
 }
 
 export function buildDriveItems(
@@ -186,43 +166,12 @@ export function buildDriveItems(
   target: StorageTarget,
   manifest: DriveManifest,
 ): DriveItem[] {
-  const fileItems: DriveItem[] = []
+  const rawEntries: RawTelegramMediaEntry[] = []
   for (const msg of messages) {
-    const item = messageToDriveItem(msg, target, manifest)
-    if (item) fileItems.push(item)
+    const raw = messageToRawMediaEntry(msg, target)
+    if (raw) rawEntries.push(raw)
   }
-
-  const folderItems: DriveItem[] = manifest.folders.map((folder) => ({
-    id: folder.id,
-    parentId: folder.parentId,
-    name: folder.name,
-    category: 'folder',
-    extension: null,
-    mimeType: 'inode/directory',
-    sizeBytes: 0,
-    createdAt: folder.createdAt,
-    modifiedAt: folder.modifiedAt,
-    starred: Boolean(folder.starred),
-    shared: false,
-    trashed: Boolean(folder.trashed),
-    itemCount: 0,
-  }))
-
-  const all = [...folderItems, ...fileItems]
-
-  // Compute direct non-trashed item counts for folders
-  const childCounts = new Map<string, number>()
-  for (const item of all) {
-    if (!item.trashed && item.parentId) {
-      childCounts.set(item.parentId, (childCounts.get(item.parentId) ?? 0) + 1)
-    }
-  }
-
-  return all.map((item) =>
-    item.category === 'folder'
-      ? { ...item, itemCount: childCounts.get(item.id) ?? 0 }
-      : item,
-  )
+  return applyManifestToMediaEntries(rawEntries, target, manifest)
 }
 
 export interface SyncDriveResult {
@@ -362,10 +311,7 @@ export async function syncTelegramDrive(
       ? rawCached.manifest
       : null
 
-  const manifest =
-    foundManifest && (!scopedCached || foundManifest.updatedAt >= scopedCached.updatedAt)
-      ? foundManifest
-      : scopedCached ?? emptyManifest()
+  const manifest = selectPreferredManifest(foundManifest, scopedCached)
 
   activeManifestMessageId = foundManifestMsgId
   activeManifestKind = foundManifestKind
@@ -693,6 +639,55 @@ export async function duplicateMessageInTarget(
     tempManifest.overrides[String(copied.id)] = { parentId }
   }
   return messageToDriveItem(copied, target, tempManifest)
+}
+
+export async function listPublishedShareLinks(
+  target: StorageTarget,
+  limit = 400,
+): Promise<PublishedShareRecord[]> {
+  const client = getActiveTelegramClient()
+  if (!client) throw new Error('Telegram client is not connected.')
+  if (target.peerId === 'me') return []
+
+  const chatId = target.username ? `@${target.username}` : String(target.peerId)
+  const records: PublishedShareRecord[] = []
+
+  for await (const msg of client.iterHistory(target.peerId, { limit })) {
+    if (!msg.text.startsWith(SHARE_POST_TAG)) continue
+
+    let bundle: PublicShareBundle | null = null
+    let kind: 'text' | 'document' = 'text'
+
+    if (msg.media instanceof Document && msg.media.fileName === 'fylune-share.json') {
+      kind = 'document'
+      if ((msg.media.fileSize ?? 0) <= 512 * 1024) {
+        try {
+          const bytes = await client.downloadAsBuffer(msg.media)
+          bundle = parsePublishedShareBundleText(new TextDecoder().decode(bytes))
+        } catch {
+          bundle = null
+        }
+      }
+    } else {
+      bundle = parsePublishedShareBundleText(msg.text)
+    }
+
+    const totalBytes = bundle
+      ? bundle.f.reduce((acc, f) => acc + f.s, 0)
+      : null
+
+    records.push({
+      messageId: msg.id,
+      chatId: bundle?.c ?? chatId,
+      title: bundle?.t ?? 'Published Share Bundle',
+      fileCount: bundle ? bundle.f.length : null,
+      totalBytes,
+      createdAt: bundle?.d ?? msg.date.getTime(),
+      kind,
+    })
+  }
+
+  return records.sort((a, b) => b.createdAt - a.createdAt)
 }
 
 export async function deleteTelegramMessagesPermanently(

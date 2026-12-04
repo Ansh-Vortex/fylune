@@ -224,7 +224,7 @@ Read the full state machine, transport lifecycle, and storage design in [docs/AR
 ```text
 .
 ├── .github/
-│   └── workflows/ci.yml                    # GitHub Actions CI (typecheck, lint, test, build)
+│   └── workflows/                          # CI (tests + Docker), CodeQL security scan & GHCR releases
 ├── api/
 │   └── raw.ts                              # Optional Vercel/Node CDN relay (/cdn/*, ?health, ?share)
 ├── docs/
@@ -255,13 +255,15 @@ Read the full state machine, transport lifecycle, and storage design in [docs/AR
 │   │   ├── crypto/                         # checksum.ts (SHA-256) & passcode.ts (PBKDF2)
 │   │   ├── files/                          # archive, clipboard, drag, hosting, media-cache, share-bundle
 │   │   ├── storage/                        # idb-vault.ts (typed IndexedDB persistence)
-│   │   └── telegram/                       # auth, drive, client-manager, profile, target services
+│   │   └── telegram/                       # auth, drive-service, drive-index, client-manager, targets
 │   ├── stores/                             # useAuthStore, useTransferStore, useWorkspaceStore
 │   └── styles/globals.css                  # Tailwind v4 tokens & Geist variable typography
 ├── tests/
+│   ├── drive-index.test.mjs                # Unit tests for #fylune_index_v1 & share post parsers
 │   ├── raw.test.mjs                        # Unit tests for /api/raw (Range, CSP, sealing, short links)
 │   └── share-bundle.test.mjs               # Unit tests for multi-file bundles, cycles & v1/v2 codecs
 ├── .env.example                            # Optional credential & relay template
+├── CHANGELOG.md                            # Release history (Keep a Changelog)
 ├── CODE_OF_CONDUCT.md                      # Community standards & reporting guidelines
 ├── CONTRIBUTING.md                         # Contributor workflow & standards
 ├── Dockerfile                              # Multi-stage Node 22 Alpine self-hosting container
@@ -350,12 +352,18 @@ Fylune ships with [`vercel.json`](vercel.json) configured for SPA routing, `/cdn
 
 To host Fylune publicly on your own domain with full `/s/...` public multi-file share pages and `/cdn/...` direct streaming:
 
-#### Option 1 — Docker Compose (Recommended)
+#### Option 1 — Prebuilt Docker Image (GHCR) or Docker Compose
 ```bash
+# Standard self-hosted stack (static app + /api/raw CDN & /s/* share server)
 cp .env.example .env.local
-# Add TELEGRAM_BOT_TOKEN=<your_bot_token> inside .env.local (optional: PORT=3000)
 docker compose up -d --build
+
+# Or unlock 2 GB public Bot API sharing (/cdn/* & /s/*) with the optional local-bot-api profile:
+# Set TELEGRAM_API_ID, TELEGRAM_API_HASH, and TELEGRAM_BOT_API_URL=http://telegram-bot-api:8081 in .env
+docker compose --profile full up -d
 ```
+
+Tagged releases also publish multi-arch (`linux/amd64`, `linux/arm64`) images to `ghcr.io/ansh-vortex/fylune`.
 
 #### Option 2 — Standalone Node.js Server
 ```bash
