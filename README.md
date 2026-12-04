@@ -29,6 +29,7 @@
 </p>
 
 <p>
+  <a href="#showcase">Showcase</a> •
   <a href="#features">Features</a> •
   <a href="#languages--technologies-used">Tech Stack</a> •
   <a href="#architecture">Architecture</a> •
@@ -38,12 +39,76 @@
   <a href="#contributing--contributors">Contributing</a>
 </p>
 
+<br />
+
+<img src="docs/media/showcase-workspace-dark.png" alt="Fylune Cloud Drive — Dark Workspace & SHA-256 Properties Inspector" width="100%" />
+
 </div>
 
 ---
 
 > [!NOTE]
 > **Independent Unofficial Client:** Fylune is an open-source Telegram MTProto client built with `@mtcute/web` and `@mtcute/wasm`. It is **not** affiliated with, endorsed by, or maintained by Telegram FZ-LLC. All MTProto credentials, sessions, and indexed metadata remain on your device and inside your Telegram account.
+
+---
+
+## Showcase
+
+### Interactive Video Walkthroughs
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <strong>Workspace, Theater Video, Lightbox Zoom &amp; ZIP Explorer</strong><br /><br />
+      <a href="docs/media/demo-workspace-and-viewer.mp4">
+        <img src="docs/media/demo-workspace-and-viewer.gif" alt="Fylune workspace browsing, video playback, image lightbox zoom, and ZIP archive explorer demo" width="100%" />
+      </a>
+      <br /><br />
+      <a href="docs/media/demo-workspace-and-viewer.mp4">Download / Watch HD MP4 (1280&times;800)</a>
+    </td>
+    <td width="50%" align="center">
+      <strong>Command Palette (Ctrl+K), Code Viewer, SHA-256 &amp; Theme Switch</strong><br /><br />
+      <a href="docs/media/demo-command-code-and-theme.mp4">
+        <img src="docs/media/demo-command-code-and-theme.gif" alt="Fylune command palette, code editor, SHA-256 verification, and dark-to-light theme toggle demo" width="100%" />
+      </a>
+      <br /><br />
+      <a href="docs/media/demo-command-code-and-theme.mp4">Download / Watch HD MP4 (1280&times;800)</a>
+    </td>
+  </tr>
+</table>
+
+### Screenshots Gallery
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <strong>Dark Workspace &amp; SHA-256 Inspector</strong><br /><br />
+      <a href="docs/media/showcase-workspace-dark.png">
+        <img src="docs/media/showcase-workspace-dark.png" alt="Dark mode workspace with Properties panel and computed SHA-256 hash" width="100%" />
+      </a>
+    </td>
+    <td width="50%" align="center">
+      <strong>Light Grid View &amp; Live Transfer Queue</strong><br /><br />
+      <a href="docs/media/showcase-grid-light.png">
+        <img src="docs/media/showcase-grid-light.png" alt="Light mode grid view with rendered thumbnails and active transfer queue" width="100%" />
+      </a>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <strong>In-Browser ZIP / GZ Archive Explorer</strong><br /><br />
+      <a href="docs/media/showcase-archive-dark.png">
+        <img src="docs/media/showcase-archive-dark.png" alt="In-browser fflate archive inspector with one-click cloud extraction" width="100%" />
+      </a>
+    </td>
+    <td width="50%" align="center">
+      <strong>Global Command Palette (Ctrl+K)</strong><br /><br />
+      <a href="docs/media/showcase-command-dark.png">
+        <img src="docs/media/showcase-command-dark.png" alt="Keyboard-first command palette searching cloud drive files" width="100%" />
+      </a>
+    </td>
+  </tr>
+</table>
 
 ---
 
@@ -158,7 +223,8 @@ Read the full state machine, transport lifecycle, and storage design in [docs/AR
 ├── api/
 │   └── raw.ts                              # Optional Vercel CDN relay (/cdn/*, Range 206, CSP sandbox)
 ├── docs/
-│   └── ARCHITECTURE.md                     # Auth state machine, transport & IndexedDB layout
+│   ├── ARCHITECTURE.md                     # Auth state machine, transport & IndexedDB layout
+│   └── media/                              # High-DPI showcase PNGs, HD MP4 walkthroughs & GIFs
 ├── public/
 │   └── favicon.svg                         # Geometric monochrome brand icon
 ├── src/
