@@ -262,6 +262,7 @@ Read the full state machine, transport lifecycle, and storage design in [docs/AR
 │   ├── raw.test.mjs                        # Unit tests for /api/raw (Range, CSP, sealing, short links)
 │   └── share-bundle.test.mjs               # Unit tests for multi-file bundles, cycles & v1/v2 codecs
 ├── .env.example                            # Optional credential & relay template
+├── CODE_OF_CONDUCT.md                      # Community standards & reporting guidelines
 ├── CONTRIBUTING.md                         # Contributor workflow & standards
 ├── Dockerfile                              # Multi-stage Node 22 Alpine self-hosting container
 ├── docker-compose.yml                      # One-command self-hosted Fylune + CDN relay stack

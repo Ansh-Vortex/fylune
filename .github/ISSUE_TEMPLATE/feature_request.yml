@@ -1,0 +1,25 @@
+name: Feature Request
+description: Propose a new feature or improvement for Fylune
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case
+      description: What workflow or limitation are you trying to solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe how you would like this to behave in the UI, share pages, or self-hosting setup.
+    validations:
+      required: true
+  - type: checkboxes
+    id: contrib
+    attributes:
+      label: Contribution
+      options:
+        - label: I would be willing to open a Pull Request for this feature

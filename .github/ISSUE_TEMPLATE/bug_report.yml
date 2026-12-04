@@ -1,0 +1,44 @@
+name: Bug Report
+description: Report a bug in Fylune web client, share pages (/s/*), or self-hosted relay
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! **Never paste real `api_hash`, Bot Tokens, phone numbers, 2FA passwords, or MTProto session strings.**
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected instead.
+    validations:
+      required: true
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: Deployment Mode
+      options:
+        - Local development (pnpm dev)
+        - Docker / docker-compose (node server.mjs)
+        - Vercel
+        - Static host (Netlify / Cloudflare Pages / Nginx)
+    validations:
+      required: true
+  - type: input
+    id: browser
+    attributes:
+      label: Browser & OS
+      placeholder: e.g. Chrome 131 on Windows 11, Safari 18 on macOS
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Go to '...'
+        2. Click '...'
+        3. See error in console / toast
+    validations:
+      required: true

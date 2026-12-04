@@ -255,3 +255,16 @@ const host = process.env.HOST || '0.0.0.0'
 server.listen(port, host, () => {
   console.log(`Fylune server running on http://${host}:${port}`)
 })
+
+function shutdown(signal) {
+  console.log(`Received ${signal}, shutting down Fylune server...`)
+  server.close(() => {
+    process.exit(0)
+  })
+  setTimeout(() => {
+    process.exit(1)
+  }, 8000).unref()
+}
+
+process.on('SIGTERM', () => shutdown('SIGTERM'))
+process.on('SIGINT', () => shutdown('SIGINT'))
