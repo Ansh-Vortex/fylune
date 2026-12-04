@@ -1,0 +1,373 @@
+import { create } from 'zustand'
+import type { ConnectionState } from '@mtcute/web'
+import { hashPasscode, verifyPasscode } from '@/lib/crypto/passcode'
+import {
+  idbVault,
+  type ApiCredentials,
+  type SessionMeta,
+  type StorageTarget,
+} from '@/lib/storage/idb-vault'
+import {
+  getEnvDefaultCredentials,
+  subscribeConnectionState,
+} from '@/lib/telegram/client-manager'
+import {
+  clearAccountConfigCache,
+  loadAccountConfigFromTelegram,
+  saveAccountConfigToTelegram,
+} from '@/lib/telegram/account-config-service'
+import {
+  restoreTelegramSession,
+  revokeAndDisconnectSession,
+} from '@/lib/telegram/auth-service'
+import {
+  clearAllPersistentMediaCache,
+  clearDriveRuntimeCache,
+} from '@/lib/telegram/drive-service'
+import { clearStorageTargetCache } from '@/lib/telegram/storage-target-service'
+import { buildTelegramProfile, type TelegramProfile } from '@/lib/telegram/profile-service'
+import { getActiveTelegramClient } from '@/lib/telegram/client-manager'
+
+export type AuthPhase =
+  | 'bootstrapping'
+  | 'unauthenticated'
+  | 'authenticated'
+  | 'locked'
+  | 'offline_recovery'
+
+interface AuthState {
+  phase: AuthPhase
+  credentials: ApiCredentials | null
+  profile: TelegramProfile | null
+  sessionMeta: SessionMeta | null
+  storageTarget: StorageTarget | null
+  hostingRelayUrl: string
+  connectionState: ConnectionState
+  hasPasscode: boolean
+  autoLockMinutes: number
+  bootMessage: string | null
+  isBusy: boolean
+
+  bootstrap: () => Promise<void>
+  saveCredentials: (creds: Omit<ApiCredentials, 'updatedAt'>) => Promise<void>
+  setStorageTarget: (target: StorageTarget | null) => Promise<void>
+  setHostingRelayUrl: (url: string) => Promise<void>
+  completeLogin: (profile: TelegramProfile) => Promise<void>
+  refreshProfile: () => Promise<void>
+  setConnectionState: (state: ConnectionState) => void
+  lockApp: () => Promise<void>
+  unlockApp: (passcode?: string) => Promise<{ ok: boolean; error?: string }>
+  setPasscode: (passcode: string) => Promise<void>
+  clearPasscode: (currentPasscode: string) => Promise<{ ok: boolean; error?: string }>
+  setAutoLockMinutes: (minutes: number) => Promise<void>
+  disconnect: (options?: { revokeRemote?: boolean; clearCredentials?: boolean }) => Promise<void>
+}
+
+let unsubConnection: (() => void) | null = null
+
+function attachConnectionObserver(set: (partial: Partial<AuthState>) => void) {
+  unsubConnection?.()
+  unsubConnection = subscribeConnectionState((state) => {
+    set({ connectionState: state })
+  })
+}
+
+export const useAuthStore = create<AuthState>((set, get) => ({
+  phase: 'bootstrapping',
+  credentials: null,
+  profile: null,
+  sessionMeta: null,
+  storageTarget: null,
+  hostingRelayUrl: '',
+  connectionState: 'offline',
+  hasPasscode: false,
+  autoLockMinutes: 0,
+  bootMessage: null,
+  isBusy: false,
+
+  bootstrap: async () => {
+    set({ phase: 'bootstrapping', bootMessage: null })
+
+    const [savedCreds, savedPasscode, lockState, sessionMeta, storageTarget, hostingRelayUrl] =
+      await Promise.all([
+        idbVault.get('apiCredentials'),
+        idbVault.get('passcode'),
+        idbVault.get('lockState'),
+        idbVault.get('sessionMeta'),
+        idbVault.get('storageTarget'),
+        idbVault.get('hostingRelayUrl'),
+      ])
+
+    const envDefaults = getEnvDefaultCredentials()
+    const effectiveCreds: ApiCredentials | null =
+      savedCreds ??
+      (envDefaults.hasEnvDefaults && envDefaults.apiId !== null
+        ? {
+            apiId: envDefaults.apiId,
+            apiHash: envDefaults.apiHash,
+            testMode: envDefaults.testMode,
+            updatedAt: Date.now(),
+          }
+        : null)
+
+    const hasPasscode = savedPasscode !== null
+    const autoLockMinutes = lockState?.autoLockMinutes ?? 0
+
+    if (!effectiveCreds) {
+      set({
+        phase: 'unauthenticated',
+        credentials: null,
+        hasPasscode,
+        autoLockMinutes,
+        sessionMeta: null,
+      })
+      return
+    }
+
+    set({
+      credentials: effectiveCreds,
+      hasPasscode,
+      autoLockMinutes,
+      sessionMeta,
+      storageTarget,
+      hostingRelayUrl: hostingRelayUrl ?? '',
+    })
+
+    const result = await restoreTelegramSession(effectiveCreds)
+    attachConnectionObserver(set)
+
+    if (result.status === 'authenticated' && result.profile) {
+      const latestMeta = await idbVault.get('sessionMeta')
+      const shouldLock = Boolean(lockState?.locked)
+
+      // Pull account-level target & relay config from Telegram Saved Messages across any device/IP
+      const remoteConfig = await loadAccountConfigFromTelegram().catch(() => null)
+      let nextTarget = storageTarget
+      let nextRelayUrl = hostingRelayUrl ?? ''
+
+      if (remoteConfig) {
+        if (
+          remoteConfig.storageTarget &&
+          (!nextTarget || remoteConfig.updatedAt >= nextTarget.selectedAt)
+        ) {
+          nextTarget = remoteConfig.storageTarget
+          await idbVault.set('storageTarget', nextTarget)
+        }
+        if (remoteConfig.hostingRelayUrl && !nextRelayUrl) {
+          nextRelayUrl = remoteConfig.hostingRelayUrl
+          await idbVault.set('hostingRelayUrl', nextRelayUrl)
+        }
+      }
+
+      set({
+        phase: shouldLock ? 'locked' : 'authenticated',
+        profile: result.profile,
+        sessionMeta: latestMeta,
+        storageTarget: nextTarget,
+        hostingRelayUrl: nextRelayUrl,
+        bootMessage: null,
+      })
+      return
+    }
+
+    if (result.status === 'offline') {
+      set({
+        phase: 'offline_recovery',
+        bootMessage: result.message ?? 'Offline — unable to reach Telegram servers.',
+      })
+      return
+    }
+
+    set({
+      phase: 'unauthenticated',
+      profile: null,
+      sessionMeta: null,
+      bootMessage: result.status === 'revoked' ? (result.message ?? null) : null,
+    })
+  },
+
+  saveCredentials: async (creds) => {
+    const record: ApiCredentials = {
+      ...creds,
+      updatedAt: Date.now(),
+    }
+    await idbVault.set('apiCredentials', record)
+    set({ credentials: record })
+  },
+
+  setStorageTarget: async (target) => {
+    if (target) {
+      await idbVault.set('storageTarget', target)
+    } else {
+      await idbVault.remove('storageTarget')
+    }
+    set({ storageTarget: target })
+    void saveAccountConfigToTelegram({
+      storageTarget: target,
+      hostingRelayUrl: get().hostingRelayUrl,
+    })
+  },
+
+  setHostingRelayUrl: async (url) => {
+    const clean = url.trim().replace(/\/+$/, '')
+    if (clean) {
+      await idbVault.set('hostingRelayUrl', clean)
+    } else {
+      await idbVault.remove('hostingRelayUrl')
+    }
+    set({ hostingRelayUrl: clean })
+    void saveAccountConfigToTelegram({
+      storageTarget: get().storageTarget,
+      hostingRelayUrl: clean,
+    })
+  },
+
+  completeLogin: async (profile) => {
+    attachConnectionObserver(set)
+    const sessionMeta = await idbVault.get('sessionMeta')
+    await idbVault.set('lockState', {
+      locked: false,
+      lockedAt: null,
+      autoLockMinutes: get().autoLockMinutes,
+    })
+
+    // Immediately restore storage target & hosting config from the Telegram account on any device/IP
+    const remoteConfig = await loadAccountConfigFromTelegram().catch(() => null)
+    let resolvedTarget = get().storageTarget
+    let resolvedRelay = get().hostingRelayUrl
+
+    if (remoteConfig) {
+      if (remoteConfig.storageTarget) {
+        resolvedTarget = remoteConfig.storageTarget
+        await idbVault.set('storageTarget', resolvedTarget)
+      }
+      if (remoteConfig.hostingRelayUrl) {
+        resolvedRelay = remoteConfig.hostingRelayUrl
+        await idbVault.set('hostingRelayUrl', resolvedRelay)
+      }
+    } else if (resolvedTarget || resolvedRelay) {
+      await saveAccountConfigToTelegram({
+        storageTarget: resolvedTarget,
+        hostingRelayUrl: resolvedRelay,
+      })
+    }
+
+    set({
+      phase: 'authenticated',
+      profile,
+      sessionMeta,
+      storageTarget: resolvedTarget,
+      hostingRelayUrl: resolvedRelay,
+      bootMessage: null,
+    })
+  },
+
+  refreshProfile: async () => {
+    const client = getActiveTelegramClient()
+    if (!client) return
+    const me = await client.getMe()
+    const profile = await buildTelegramProfile(client, me)
+    set({ profile })
+  },
+
+  setConnectionState: (connectionState) => {
+    set({ connectionState })
+  },
+
+  lockApp: async () => {
+    const { phase, autoLockMinutes } = get()
+    if (phase !== 'authenticated') return
+    await idbVault.set('lockState', {
+      locked: true,
+      lockedAt: Date.now(),
+      autoLockMinutes,
+    })
+    set({ phase: 'locked' })
+  },
+
+  unlockApp: async (passcode) => {
+    const record = await idbVault.get('passcode')
+    const { autoLockMinutes } = get()
+
+    if (record) {
+      if (!passcode || passcode.length === 0) {
+        return { ok: false, error: 'Enter your local passcode to unlock.' }
+      }
+      const valid = await verifyPasscode(passcode, record)
+      if (!valid) {
+        return { ok: false, error: 'Incorrect passcode. Please try again.' }
+      }
+    }
+
+    await idbVault.set('lockState', {
+      locked: false,
+      lockedAt: null,
+      autoLockMinutes,
+    })
+    set({ phase: 'authenticated' })
+    return { ok: true }
+  },
+
+  setPasscode: async (passcode) => {
+    const record = await hashPasscode(passcode)
+    await idbVault.set('passcode', record)
+    set({ hasPasscode: true })
+  },
+
+  clearPasscode: async (currentPasscode) => {
+    const record = await idbVault.get('passcode')
+    if (!record) {
+      set({ hasPasscode: false })
+      return { ok: true }
+    }
+    const valid = await verifyPasscode(currentPasscode, record)
+    if (!valid) {
+      return { ok: false, error: 'Current passcode is incorrect.' }
+    }
+    await idbVault.remove('passcode')
+    set({ hasPasscode: false })
+    return { ok: true }
+  },
+
+  setAutoLockMinutes: async (minutes) => {
+    const currentLock = await idbVault.get('lockState')
+    await idbVault.set('lockState', {
+      locked: currentLock?.locked ?? false,
+      lockedAt: currentLock?.lockedAt ?? null,
+      autoLockMinutes: minutes,
+    })
+    set({ autoLockMinutes: minutes })
+  },
+
+  disconnect: async (options) => {
+    const revokeRemote = options?.revokeRemote ?? true
+    const clearCredentials = options?.clearCredentials ?? false
+    set({ isBusy: true })
+
+    try {
+      unsubConnection?.()
+      unsubConnection = null
+      clearDriveRuntimeCache()
+      clearAccountConfigCache()
+      clearStorageTargetCache()
+      void clearAllPersistentMediaCache()
+      await revokeAndDisconnectSession(revokeRemote)
+      if (clearCredentials) {
+        await idbVault.remove('apiCredentials')
+      }
+      set({
+        phase: 'unauthenticated',
+        profile: null,
+        sessionMeta: null,
+        storageTarget: null,
+        hostingRelayUrl: '',
+        connectionState: 'offline',
+        hasPasscode: false,
+        credentials: clearCredentials ? null : get().credentials,
+        bootMessage: null,
+      })
+    } finally {
+      set({ isBusy: false })
+    }
+  },
+}))

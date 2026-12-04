@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en" suppressHydrationWarning>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="Fylune — Open-source, browser-first personal cloud storage powered by your Telegram account."
+    />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>Fylune — Personal Cloud Storage</title>
+    <script>
+      ;(() => {
+        try {
+          const stored = localStorage.getItem('fylune:theme')
+          const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches
+          const resolved = stored === 'light' || stored === 'dark' ? stored : prefersDark ? 'dark' : 'light'
+          document.documentElement.classList.toggle('dark', resolved === 'dark')
+          document.documentElement.style.colorScheme = resolved
+        } catch {
+          // Ignore storage read errors in restricted contexts
+        }
+      })()
+    </script>
+  </head>
+  <body class="bg-background text-foreground antialiased selection:bg-foreground/10 selection:text-foreground">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
