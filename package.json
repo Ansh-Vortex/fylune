@@ -9,6 +9,7 @@
     "build": "tsc -b && vite build && pnpm build:relay",
     "build:relay": "tsc api/raw.ts --target es2022 --module esnext --moduleResolution bundler --outDir dist-server --skipLibCheck",
     "start": "node server.mjs",
+    "test": "node --test tests/*.test.mjs",
     "typecheck": "tsc -b --noEmit",
     "lint": "eslint .",
     "preview": "vite preview"

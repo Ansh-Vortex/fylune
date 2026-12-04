@@ -166,7 +166,7 @@
 - **Universal OS <-> Fylune Clipboard**: Copy screenshots, files, or text snippets from your OS and paste straight into Fylune (`Ctrl/Cmd + V`), or copy drive images/code (`Ctrl/Cmd + C`) back onto your OS clipboard.
 - **Archive Explorer & Compressor (`fflate`)**: Inspect `.zip` and `.gz` archives inline, preview entries, extract single items or whole archives into Telegram folders, and compress selections to `.zip`.
 - **File Integrity & Hosting**: Compute **SHA-256 checksums** in the Details inspector and generate Fylune deep links (`#open=`, `#dl=`), inline Data URIs (`<= 2 MB`), or `/cdn/*` direct URLs.
-- **Public Multi-File Share Pages (`/s/...`, Zero Login for Recipients)**: Share **1 file, multiple selected files, or entire nested folders** as one clean transfer page displaying bundle title, file count, total size, inline previews, per-file downloads, and **Download All / Download Selected (`.zip`)** without requiring visitors to sign into Telegram.
+- **Public Multi-File Share Pages (`/s/...` & `/s/p-...`, Zero Login for Recipients)**: Share **1 file, multiple selected files, or entire nested folders** as one clean transfer page displaying bundle title, file count, total size, inline previews, per-file downloads, scannable **QR Codes**, optional channel-backed **`/s/p-...` short links**, live bot channel admin checks, and **streamed ZIP downloads** (`Download All` / `Download Selected (.zip)`) without requiring visitors to sign into Telegram.
 
 ### Built-In Viewers & Players
 - **Theater Video Player**: Seek bar, playback speed (`0.5x–2x`), volume, Picture-in-Picture, fullscreen, codec fallback notice, and media hotkeys.
@@ -223,8 +223,10 @@ Read the full state machine, transport lifecycle, and storage design in [docs/AR
 
 ```text
 .
+├── .github/
+│   └── workflows/ci.yml                    # GitHub Actions CI (typecheck, lint, test, build)
 ├── api/
-│   └── raw.ts                              # Optional Vercel CDN relay (/cdn/*, Range 206, CSP sandbox)
+│   └── raw.ts                              # Optional Vercel/Node CDN relay (/cdn/*, ?health, ?share)
 ├── docs/
 │   ├── ARCHITECTURE.md                     # Auth state machine, transport & IndexedDB layout
 │   └── media/                              # High-DPI showcase PNGs, HD MP4 walkthroughs & GIFs
@@ -256,6 +258,9 @@ Read the full state machine, transport lifecycle, and storage design in [docs/AR
 │   │   └── telegram/                       # auth, drive, client-manager, profile, target services
 │   ├── stores/                             # useAuthStore, useTransferStore, useWorkspaceStore
 │   └── styles/globals.css                  # Tailwind v4 tokens & Geist variable typography
+├── tests/
+│   ├── raw.test.mjs                        # Unit tests for /api/raw (Range, CSP, sealing, short links)
+│   └── share-bundle.test.mjs               # Unit tests for multi-file bundles, cycles & v1/v2 codecs
 ├── .env.example                            # Optional credential & relay template
 ├── CONTRIBUTING.md                         # Contributor workflow & standards
 ├── Dockerfile                              # Multi-stage Node 22 Alpine self-hosting container
@@ -310,7 +315,8 @@ Open `http://localhost:5173`.
 ```bash
 pnpm typecheck   # Strict TypeScript check (tsc -b --noEmit)
 pnpm lint        # ESLint rules across the full codebase
-pnpm build       # Production static bundle in dist/
+pnpm test        # Unit tests (node --test tests/*.test.mjs)
+pnpm build       # Production static bundle in dist/ & compiled dist-server/
 pnpm preview     # Local preview server for dist/
 ```
 

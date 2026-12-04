@@ -1,4 +1,5 @@
 import type { DriveItem } from '@/features/files/types'
+import type { PublicShareBundle, ShortSharePointer } from '@/lib/files/share-bundle'
 import type { StorageTarget } from '@/lib/storage/idb-vault'
 
 export const DEFAULT_HOSTING_MAX_BYTES = 20 * 1024 * 1024 // 20 MB Bot API default
@@ -23,6 +24,9 @@ export interface RelayHealthStatus {
   hasSealSecret?: boolean
   maxBytes: number
   hasCustomBotApi: boolean
+  botUsername?: string | null
+  canAccessChat?: boolean | null
+  chatAccessError?: string | null
   error?: string
 }
 
@@ -89,6 +93,7 @@ export function buildHostingLinks(params: {
 export async function checkHostingRelayHealth(
   baseUrl?: string | null,
   botTokenOrSealed?: string | null,
+  checkChatId?: string | null,
 ): Promise<RelayHealthStatus> {
   const origin = normalizeHostingOrigin(baseUrl)
   if (!origin) {
@@ -105,9 +110,10 @@ export async function checkHostingRelayHealth(
   try {
     const cleanToken = botTokenOrSealed?.trim() ?? ''
     const isSealed = cleanToken.startsWith('s1.') || cleanToken.startsWith('b1.')
-    const endpoint = isSealed
-      ? `${origin}/api/raw?health=1&bt=${encodeURIComponent(cleanToken)}`
-      : `${origin}/api/raw?health=1`
+    const params = new URLSearchParams({ health: '1' })
+    if (isSealed) params.set('bt', cleanToken)
+    if (checkChatId && checkChatId !== 'me') params.set('check_chat_id', checkChatId)
+    const endpoint = `${origin}/api/raw?${params.toString()}`
 
     const res = await fetch(endpoint, {
       cache: 'no-store',
@@ -133,6 +139,9 @@ export async function checkHostingRelayHealth(
       hasSealSecret?: boolean
       maxBytes?: number
       hasCustomBotApi?: boolean
+      botUsername?: string | null
+      canAccessChat?: boolean | null
+      chatAccessError?: string | null
     }
     return {
       checked: true,
@@ -145,6 +154,9 @@ export async function checkHostingRelayHealth(
           ? payload.maxBytes
           : DEFAULT_HOSTING_MAX_BYTES,
       hasCustomBotApi: Boolean(payload.hasCustomBotApi),
+      botUsername: payload.botUsername ?? null,
+      canAccessChat: payload.canAccessChat ?? null,
+      chatAccessError: payload.chatAccessError ?? null,
     }
   } catch (err) {
     return {
@@ -185,6 +197,37 @@ export async function verifyAndSealBotToken(params: {
     throw new Error(payload?.error || `Relay verification failed (HTTP ${res.status}).`)
   }
   return payload
+}
+
+export async function fetchPublishedShareBundle(
+  pointer: ShortSharePointer,
+  signal?: AbortSignal,
+): Promise<PublicShareBundle> {
+  const origin = normalizeHostingOrigin(pointer.r)
+  const params = new URLSearchParams({
+    share: '1',
+    chat_id: pointer.c,
+    msg_id: String(pointer.m),
+  })
+  if (pointer.bt) params.set('bt', pointer.bt)
+
+  const res = await fetch(`${origin}/api/raw?${params.toString()}`, {
+    cache: 'no-store',
+    signal,
+  })
+  const payload = (await res.json().catch(() => null)) as
+    | { ok?: boolean; bundle?: PublicShareBundle; error?: string }
+    | null
+
+  if (!res.ok || !payload?.ok || !payload.bundle) {
+    throw new Error(payload?.error || `Unable to load shared bundle (HTTP ${res.status}).`)
+  }
+
+  return {
+    ...payload.bundle,
+    ...(pointer.bt ? { bt: pointer.bt } : {}),
+    ...(pointer.r ? { r: pointer.r } : {}),
+  }
 }
 
 export function bytesToDataUri(bytes: Uint8Array, mimeType: string): Promise<string> {

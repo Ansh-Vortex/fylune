@@ -47,11 +47,16 @@ import { ImageLightbox } from '@/features/viewer/ImageLightbox'
 import { PdfViewer } from '@/features/viewer/PdfViewer'
 import { TextCodeViewer } from '@/features/viewer/TextCodeViewer'
 import { VideoPlayer } from '@/features/viewer/VideoPlayer'
-import { createZipArchive } from '@/lib/files/archive-utils'
-import { checkHostingRelayHealth, type RelayHealthStatus } from '@/lib/files/hosting-utils'
+import { streamZipFilesToDownload } from '@/lib/files/archive-utils'
+import {
+  checkHostingRelayHealth,
+  fetchPublishedShareBundle,
+  type RelayHealthStatus,
+} from '@/lib/files/hosting-utils'
 import {
   buildSharedFileCdnUrl,
   decodeShareBundle,
+  decodeShortSharePointer,
   type PublicShareBundle,
   type SharedBundleFile,
 } from '@/lib/files/share-bundle'
@@ -380,7 +385,50 @@ function PublicPreviewDialog({
 
 export function PublicShareView({ token, onExitToApp }: PublicShareViewProps) {
   const { resolvedTheme, setTheme } = useTheme()
-  const bundle = React.useMemo<PublicShareBundle | null>(() => decodeShareBundle(token), [token])
+  const shortPointer = React.useMemo(() => decodeShortSharePointer(token), [token])
+  const inlineBundle = React.useMemo<PublicShareBundle | null>(
+    () => decodeShareBundle(token),
+    [token],
+  )
+  const [resolvedRemote, setResolvedRemote] = React.useState<{
+    token: string
+    bundle: PublicShareBundle
+  } | null>(null)
+  const [remoteError, setRemoteError] = React.useState<{ token: string; message: string } | null>(
+    null,
+  )
+  const [reloadNonce, setReloadNonce] = React.useState(0)
+
+  React.useEffect(() => {
+    if (!shortPointer) return
+    const controller = new AbortController()
+    void fetchPublishedShareBundle(shortPointer, controller.signal)
+      .then((loaded) => {
+        if (controller.signal.aborted) return
+        setResolvedRemote({ token, bundle: loaded })
+        setRemoteError(null)
+      })
+      .catch((err) => {
+        if (controller.signal.aborted) return
+        setRemoteError({
+          token,
+          message:
+            err instanceof Error
+              ? err.message
+              : 'Unable to fetch shared bundle from Telegram relay.',
+        })
+      })
+    return () => controller.abort()
+  }, [reloadNonce, shortPointer, token])
+
+  const bundle: PublicShareBundle | null = shortPointer
+    ? resolvedRemote?.token === token
+      ? resolvedRemote.bundle
+      : null
+    : inlineBundle
+  const activeRemoteError =
+    shortPointer && remoteError?.token === token ? remoteError.message : null
+  const isResolvingShort = Boolean(shortPointer && !bundle && !activeRemoteError)
 
   const [relayHealth, setRelayHealth] = React.useState<RelayHealthStatus | null>(null)
   const [search, setSearch] = React.useState('')
@@ -462,6 +510,44 @@ export function PublicShareView({ token, onExitToApp }: PublicShareViewProps) {
     [enrichedFiles],
   )
 
+  if (isResolvingShort) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-surface-subtle px-4">
+        <Loader2 className="h-6 w-6 animate-spin text-foreground" />
+        <p className="text-[13px] font-medium text-muted-foreground">
+          Loading shared bundle from Telegram relay…
+        </p>
+      </div>
+    )
+  }
+
+  if (activeRemoteError) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center bg-surface-subtle px-4">
+        <div className="w-full max-w-md rounded-xl border border-border bg-background p-6 text-center shadow-xs">
+          <div className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-xl border border-destructive/30 bg-destructive/10 text-destructive">
+            <AlertTriangle className="h-5 w-5" />
+          </div>
+          <h1 className="text-[17px] font-semibold tracking-[-0.02em] text-foreground">
+            Could not load short share bundle
+          </h1>
+          <p className="mt-1.5 text-[13px] leading-relaxed text-muted-foreground">
+            {activeRemoteError}
+          </p>
+          <div className="mt-5 flex items-center justify-center gap-2">
+            <Button type="button" variant="outline" onClick={() => setReloadNonce((n) => n + 1)}>
+              Retry
+            </Button>
+            <Button type="button" onClick={onExitToApp}>
+              <HardDrive className="h-3.5 w-3.5" />
+              Open Fylune
+            </Button>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
   if (!bundle) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center bg-surface-subtle px-4">
@@ -531,45 +617,27 @@ export function PublicShareView({ token, onExitToApp }: PublicShareViewProps) {
     setZipProgress({ doneFiles: 0, totalFiles: filesTotal, bytesDone: 0, bytesTotal })
 
     try {
-      const packed: Array<{ path: string; data: Uint8Array }> = []
-      let runningBytes = 0
-
-      for (let i = 0; i < targetDownloadFiles.length; i++) {
-        const entry = targetDownloadFiles[i]
-        if (!entry) continue
-        if (controller.signal.aborted) throw new DOMException('Aborted', 'AbortError')
-
-        const res = await fetch(entry.inlineUrl, { signal: controller.signal })
-        if (!res.ok) {
-          const payload = (await res.json().catch(() => null)) as { error?: string } | null
-          throw new Error(payload?.error || `Failed downloading "${entry.raw.n}" (HTTP ${res.status})`)
-        }
-        const buf = await res.arrayBuffer()
-        const data = new Uint8Array(buf)
-        runningBytes += data.byteLength
-        const archivePath = entry.raw.p ? `${entry.raw.p}/${entry.raw.n}` : entry.raw.n
-        packed.push({ path: archivePath, data })
-
-        setZipProgress({
-          doneFiles: i + 1,
-          totalFiles: filesTotal,
-          bytesDone: runningBytes,
-          bytesTotal: Math.max(bytesTotal, runningBytes),
-        })
-      }
-
-      const zipBytes = createZipArchive(packed, 0)
       const safeName = bundle.t.replace(/[\\/:*?"<>|]+/g, '-').trim() || 'fylune-share'
       const zipFileName = safeName.toLowerCase().endsWith('.zip') ? safeName : `${safeName}.zip`
-      const url = URL.createObjectURL(new Blob([new Uint8Array(zipBytes)], { type: 'application/zip' }))
-      const anchor = document.createElement('a')
-      anchor.href = url
-      anchor.download = zipFileName
-      document.body.appendChild(anchor)
-      anchor.click()
-      anchor.remove()
-      window.setTimeout(() => URL.revokeObjectURL(url), 10_000)
-      toast.success(`Downloaded "${zipFileName}" (${packed.length} files)`)
+
+      const { fileCount } = await streamZipFilesToDownload({
+        zipFileName,
+        files: targetDownloadFiles.map((entry) => ({
+          path: entry.raw.p ? `${entry.raw.p}/${entry.raw.n}` : entry.raw.n,
+          url: entry.inlineUrl,
+        })),
+        estimatedBytes: bytesTotal,
+        signal: controller.signal,
+        onProgress: ({ doneFiles, totalFiles, bytesDone }) => {
+          setZipProgress({
+            doneFiles,
+            totalFiles,
+            bytesDone,
+            bytesTotal: Math.max(bytesTotal, bytesDone),
+          })
+        },
+      })
+      toast.success(`Downloaded "${zipFileName}" (${fileCount} files)`)
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
         toast.info('Bundle download cancelled')

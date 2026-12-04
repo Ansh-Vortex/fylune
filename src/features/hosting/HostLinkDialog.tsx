@@ -1,5 +1,7 @@
 import * as React from 'react'
+import QRCode from 'qrcode'
 import {
+  AlertTriangle,
   Bot,
   Check,
   ChevronDown,
@@ -14,6 +16,7 @@ import {
   Info,
   Link2,
   Loader2,
+  QrCode,
   RefreshCw,
   Share2,
   Sparkles,
@@ -44,10 +47,14 @@ import {
 import {
   buildPublicShareUrl,
   buildSharedFileCdnUrl,
+  buildShortShareUrl,
   collectShareBundleFiles,
   defaultShareBundleTitle,
 } from '@/lib/files/share-bundle'
-import { downloadDriveItemBytes } from '@/lib/telegram/drive-service'
+import {
+  downloadDriveItemBytes,
+  publishShareBundleToChannel,
+} from '@/lib/telegram/drive-service'
 import { cn, formatBytes } from '@/lib/utils'
 import { useAuthStore } from '@/stores/useAuthStore'
 import { useWorkspaceStore } from '@/stores/useWorkspaceStore'
@@ -162,10 +169,17 @@ export function HostLinkDialog() {
   const [botDraft, setBotDraft] = React.useState('')
   const [showBotDraft, setShowBotDraft] = React.useState(false)
   const [savingBot, setSavingBot] = React.useState(false)
+  const [shortShare, setShortShare] = React.useState<{ key: string; url: string } | null>(null)
+  const [publishingShort, setPublishingShort] = React.useState(false)
+  const [showQr, setShowQr] = React.useState(false)
+  const [qrState, setQrState] = React.useState<{ url: string; svg: string } | null>(null)
 
   const defaultTitle = defaultShareBundleTitle(selectedItems)
   const effectiveTitle =
     titleDraft && titleDraft.key === selectionKey ? titleDraft.value : defaultTitle
+
+  const isSavedMessages = storageTarget?.kind === 'saved' || storageTarget?.peerId === 'me'
+  const chatId = storageTarget && storageTarget.peerId !== 'me' ? String(storageTarget.peerId) : null
 
   const dataUri =
     dataUriState && singleItem && dataUriState.itemId === singleItem.id ? dataUriState.uri : null
@@ -173,12 +187,13 @@ export function HostLinkDialog() {
   const syncRelayAndSeal = React.useCallback(
     async (tokenOverride?: string) => {
       const targetToken = (tokenOverride ?? botToken).trim()
-      const status = await checkHostingRelayHealth(hostingRelayUrl, targetToken)
+      const status = await checkHostingRelayHealth(hostingRelayUrl, targetToken, chatId)
       setHealth(status)
       if (!status.serverConfigured && targetToken) {
         try {
           const sealed = await verifyAndSealBotToken({
             botToken: targetToken,
+            checkChatId: chatId,
             baseUrl: hostingRelayUrl,
           })
           setSealedBot({ token: targetToken, sealed: sealed.sealedToken })
@@ -190,7 +205,7 @@ export function HostLinkDialog() {
       }
       return status
     },
-    [botToken, hostingRelayUrl],
+    [botToken, chatId, hostingRelayUrl],
   )
 
   const runHealthCheck = React.useCallback(async () => {
@@ -206,13 +221,14 @@ export function HostLinkDialog() {
     if (!isOpen) return
     let cancelled = false
     void (async () => {
-      const status = await checkHostingRelayHealth(hostingRelayUrl, botToken)
+      const status = await checkHostingRelayHealth(hostingRelayUrl, botToken, chatId)
       if (cancelled) return
       setHealth(status)
       if (!status.serverConfigured && botToken) {
         try {
           const sealed = await verifyAndSealBotToken({
             botToken,
+            checkChatId: chatId,
             baseUrl: hostingRelayUrl,
           })
           if (!cancelled) {
@@ -228,10 +244,8 @@ export function HostLinkDialog() {
     return () => {
       cancelled = true
     }
-  }, [botToken, hostingRelayUrl, isOpen])
+  }, [botToken, chatId, hostingRelayUrl, isOpen])
 
-  const isSavedMessages = storageTarget?.kind === 'saved' || storageTarget?.peerId === 'me'
-  const chatId = storageTarget && storageTarget.peerId !== 'me' ? String(storageTarget.peerId) : null
   const customRelay =
     hostingRelayUrl.trim() && /^https?:\/\//i.test(hostingRelayUrl.trim())
       ? normalizeHostingOrigin(hostingRelayUrl)
@@ -261,6 +275,29 @@ export function HostLinkDialog() {
       baseUrl: hostingRelayUrl,
     })
   }, [hostingRelayUrl, publicBundle])
+
+  const shortKey = `${selectionKey}:${effectiveTitle}:${activeSealedToken ?? ''}`
+  const activeShortUrl = shortShare && shortShare.key === shortKey ? shortShare.url : null
+  const activeShareUrl = activeShortUrl ?? publicShare?.url ?? ''
+  const qrSvg = qrState && qrState.url === activeShareUrl ? qrState.svg : ''
+
+  React.useEffect(() => {
+    if (!showQr || !activeShareUrl) return
+    let active = true
+    void QRCode.toString(activeShareUrl, {
+      type: 'svg',
+      margin: 2,
+      width: 176,
+      color: { dark: '#09090b', light: '#ffffff' },
+    })
+      .then((svg) => {
+        if (active) setQrState({ url: activeShareUrl, svg })
+      })
+      .catch(() => undefined)
+    return () => {
+      active = false
+    }
+  }, [activeShareUrl, showQr])
 
   const singleLinks = singleItem
     ? buildHostingLinks({
@@ -311,7 +348,32 @@ export function HostLinkDialog() {
   const closeDialog = () => {
     setTitleDraft(null)
     setBotDraft('')
+    setShortShare(null)
+    setShowQr(false)
     setHostItemIds([])
+  }
+
+  const handlePublishShortLink = async () => {
+    if (!storageTarget || !publicBundle || !chatId) return
+    setPublishingShort(true)
+    try {
+      const msgId = await publishShareBundleToChannel(storageTarget, publicBundle)
+      const built = buildShortShareUrl({
+        pointer: {
+          c: chatId,
+          m: msgId,
+          ...(activeSealedToken ? { bt: activeSealedToken } : {}),
+          ...(customRelay ? { r: customRelay } : {}),
+        },
+        baseUrl: hostingRelayUrl,
+      })
+      setShortShare({ key: shortKey, url: built.url })
+      toast.success('Short GoFile link created & saved in channel')
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Unable to create short share link.')
+    } finally {
+      setPublishingShort(false)
+    }
   }
 
   const handleSaveInlineBotToken = async (e: React.FormEvent) => {
@@ -331,7 +393,7 @@ export function HostLinkDialog() {
       await setBotToken(clean, res.bot.username ?? res.bot.firstName)
       setSealedBot({ token: clean, sealed: res.sealedToken })
       setBotDraft('')
-      const status = await checkHostingRelayHealth(hostingRelayUrl, res.sealedToken)
+      const status = await checkHostingRelayHealth(hostingRelayUrl, res.sealedToken, chatId)
       setHealth(status)
       if (res.canAccessChat === false) {
         toast.warning(
@@ -417,6 +479,31 @@ export function HostLinkDialog() {
                 </div>
               ) : (
                 <>
+                  {/* Bot missing Admin access warning on active Channel/Group */}
+                  {cdnReady && health?.canAccessChat === false && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-[12px] text-amber-800 dark:text-amber-300">
+                      <div className="flex min-w-0 items-start gap-2">
+                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                        <p>
+                          {health.botUsername ? `@${health.botUsername}` : 'Your Bot'} cannot read{' '}
+                          <strong className="font-medium">{storageTarget?.title}</strong> yet:{' '}
+                          {health.chatAccessError ?? 'Add it as Administrator of that chat.'}
+                        </p>
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={checkingHealth}
+                        onClick={() => void runHealthCheck()}
+                        className="h-7 shrink-0 text-[11px]"
+                      >
+                        <RefreshCw className={cn('h-3 w-3', checkingHealth && 'animate-spin')} />
+                        Re-check
+                      </Button>
+                    </div>
+                  )}
+
                   {/* Public GoFile-Style Multi-File Share Page Card */}
                   {publicShare && !isSavedMessages && (
                     <div className="space-y-3 rounded-xl border border-primary/30 bg-primary/[0.04] p-3.5">
@@ -457,16 +544,44 @@ export function HostLinkDialog() {
 
                       <LinkCopyCard
                         primary
-                        label="Share Page URL"
-                        value={publicShare.url}
+                        label={activeShortUrl ? 'Short Share Page URL' : 'Share Page URL'}
+                        value={activeShareUrl}
                         actions={
                           <>
                             <Button type="button" variant="outline" size="sm" asChild>
-                              <a href={publicShare.url} target="_blank" rel="noreferrer">
+                              <a href={activeShareUrl} target="_blank" rel="noreferrer">
                                 <ExternalLink className="h-3 w-3" />
                                 Preview Share Page
                               </a>
                             </Button>
+
+                            {cdnReady && storageTarget?.canPost && !activeShortUrl && (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                disabled={publishingShort}
+                                onClick={() => void handlePublishShortLink()}
+                              >
+                                {publishingShort ? (
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                ) : (
+                                  <Link2 className="h-3 w-3" />
+                                )}
+                                Shorten link
+                              </Button>
+                            )}
+
+                            <Button
+                              type="button"
+                              variant={showQr ? 'secondary' : 'outline'}
+                              size="sm"
+                              onClick={() => setShowQr((s) => !s)}
+                            >
+                              <QrCode className="h-3 w-3" />
+                              QR Code
+                            </Button>
+
                             {sharedFiles.length > 1 && cdnReady && publicBundle && (
                               <Button
                                 type="button"
@@ -486,6 +601,18 @@ export function HostLinkDialog() {
                           </>
                         }
                       />
+
+                      {showQr && qrSvg && (
+                        <div className="flex flex-col items-center gap-2 rounded-lg border border-border bg-background p-3 text-center">
+                          <div
+                            className="overflow-hidden rounded-md border border-border bg-white p-1.5 [&_svg]:block [&_svg]:h-36 [&_svg]:w-36"
+                            dangerouslySetInnerHTML={{ __html: qrSvg }}
+                          />
+                          <p className="text-[11px] text-muted-foreground">
+                            Scan with your phone camera to open this share bundle directly
+                          </p>
+                        </div>
+                      )}
                     </div>
                   )}
 

@@ -20,6 +20,15 @@ export interface PublicShareBundle {
   f: SharedBundleFile[]
 }
 
+export interface ShortSharePointer {
+  c: string
+  m: number
+  bt?: string
+  r?: string
+}
+
+export const SHARE_POST_TAG = '#fylune_share_v1'
+
 const MAX_SHARE_TOKEN_CHARS = 32_768
 const MAX_DECOMPRESSED_BYTES = 512 * 1024
 
@@ -119,8 +128,68 @@ export function buildPublicShareUrl(params: {
   }
 }
 
+export function encodeShortSharePointer(pointer: ShortSharePointer): string {
+  const compact = {
+    v: 2 as const,
+    c: pointer.c,
+    m: pointer.m,
+    ...(pointer.bt ? { bt: pointer.bt } : {}),
+    ...(pointer.r ? { r: pointer.r } : {}),
+  }
+  return `p-${toBase64Url(strToU8(JSON.stringify(compact)))}`
+}
+
+export function buildShortShareUrl(params: {
+  pointer: ShortSharePointer
+  baseUrl?: string | null
+}): { url: string; token: string } {
+  const origin = normalizeHostingOrigin(params.baseUrl)
+  const token = encodeShortSharePointer(params.pointer)
+  return {
+    token,
+    url: `${origin}/s/${token}`,
+  }
+}
+
+export function decodeShortSharePointer(token: string): ShortSharePointer | null {
+  if (!token || !token.startsWith('p-') || token.length > 2048) return null
+  try {
+    const raw = strFromU8(fromBase64Url(token.slice(2)))
+    const parsed = JSON.parse(raw) as Partial<ShortSharePointer & { v?: number }>
+    if (
+      !parsed ||
+      parsed.v !== 2 ||
+      typeof parsed.c !== 'string' ||
+      !/^(-?\d+|@[a-zA-Z0-9_]{5,})$/.test(parsed.c) ||
+      typeof parsed.m !== 'number' ||
+      !Number.isInteger(parsed.m) ||
+      parsed.m <= 0
+    ) {
+      return null
+    }
+    const bt =
+      typeof parsed.bt === 'string' &&
+      (parsed.bt.startsWith('s1.') || parsed.bt.startsWith('b1.')) &&
+      parsed.bt.length <= 1024
+        ? parsed.bt.trim()
+        : undefined
+    const r =
+      typeof parsed.r === 'string' && /^https?:\/\//i.test(parsed.r.trim())
+        ? parsed.r.trim().replace(/\/+$/, '')
+        : undefined
+    return {
+      c: parsed.c,
+      m: parsed.m,
+      ...(bt ? { bt } : {}),
+      ...(r ? { r } : {}),
+    }
+  } catch {
+    return null
+  }
+}
+
 export function decodeShareBundle(token: string): PublicShareBundle | null {
-  if (!token || token.length > MAX_SHARE_TOKEN_CHARS) return null
+  if (!token || token.startsWith('p-') || token.length > MAX_SHARE_TOKEN_CHARS) return null
   try {
     const compressed = fromBase64Url(token)
     if (compressed.byteLength === 0) return null

@@ -21,6 +21,7 @@ import {
   peekMemoryMediaCache,
   putCachedMediaBytes,
 } from '@/lib/files/media-cache'
+import { SHARE_POST_TAG, type PublicShareBundle } from '@/lib/files/share-bundle'
 import {
   idbVault,
   type DriveManifest,
@@ -314,7 +315,7 @@ export async function syncTelegramDrive(
   const nextLiveMessages = new Map<number, Message>()
 
   for await (const msg of client.iterHistory(target.peerId, { limit })) {
-    if (msg.text.startsWith(ACCOUNT_TAG)) {
+    if (msg.text.startsWith(ACCOUNT_TAG) || msg.text.startsWith(SHARE_POST_TAG)) {
       continue
     }
 
@@ -711,4 +712,39 @@ export async function deleteTelegramMessagesPermanently(
       thumbCache.delete(id)
     }
   }
+}
+
+export async function publishShareBundleToChannel(
+  target: StorageTarget,
+  bundle: PublicShareBundle,
+): Promise<number> {
+  const client = getActiveTelegramClient()
+  if (!client) throw new Error('Telegram client is not connected.')
+  if (!target.canPost) throw new Error('Selected Telegram channel is read-only.')
+
+  const cleanBundle: PublicShareBundle = {
+    v: 1,
+    t: bundle.t,
+    c: bundle.c,
+    d: bundle.d,
+    f: bundle.f,
+  }
+  const serialized = JSON.stringify(cleanBundle)
+  const textPayload = `${SHARE_POST_TAG}\n${serialized}`
+
+  if (textPayload.length <= MAX_TEXT_MANIFEST_CHARS) {
+    const sent = await client.sendText(target.peerId, textPayload)
+    return sent.id
+  }
+
+  const bytes = new TextEncoder().encode(serialized)
+  const file = new File([bytes], 'fylune-share.json', { type: 'application/json' })
+  const sent = await client.sendMedia(target.peerId, {
+    type: 'document',
+    file,
+    fileName: 'fylune-share.json',
+    fileMime: 'application/json',
+    caption: SHARE_POST_TAG,
+  })
+  return sent.id
 }

@@ -30,6 +30,8 @@ interface TgFileMeta {
 
 interface TgMessagePayload {
   message_id: number
+  text?: string
+  caption?: string
   document?: TgFileMeta
   video?: TgFileMeta
   audio?: TgFileMeta
@@ -336,6 +338,41 @@ async function handleMediaRequest(request: Request, isHead: boolean): Promise<Re
   }
 
   if (url.searchParams.get('health') === '1') {
+    let botUsername: string | null = null
+    let canAccessChat: boolean | null = null
+    let chatAccessError: string | null = null
+    const checkChatId = url.searchParams.get('check_chat_id')?.trim() ?? ''
+
+    if (token && checkChatId && /^(-?\d+|@[a-zA-Z0-9_]{5,})$/.test(checkChatId)) {
+      const me = await callTelegramBot<{ id: number; username?: string }>(
+        botApiBase,
+        token,
+        'getMe',
+        {},
+      )
+      if (me.ok && me.result) {
+        botUsername = me.result.username ?? null
+        const member = await callTelegramBot<{ status?: string }>(
+          botApiBase,
+          token,
+          'getChatMember',
+          { chat_id: checkChatId, user_id: me.result.id },
+        )
+        if (member.ok && member.result) {
+          const status = member.result.status ?? ''
+          canAccessChat =
+            status === 'administrator' || status === 'creator' || status === 'member'
+          if (!canAccessChat) {
+            chatAccessError = `Bot role is "${status}". Add it as Administrator to read/stream files.`
+          }
+        } else {
+          canAccessChat = false
+          chatAccessError =
+            member.description || 'Bot is not added to this channel/group as Administrator yet.'
+        }
+      }
+    }
+
     return jsonResponse(
       200,
       {
@@ -346,6 +383,9 @@ async function handleMediaRequest(request: Request, isHead: boolean): Promise<Re
         hasCacheChat: Boolean(cacheChatEnv || dynamicCacheChat),
         maxBytes,
         hasCustomBotApi: Boolean(customBase),
+        botUsername,
+        canAccessChat,
+        chatAccessError,
       },
       isHead,
     )
@@ -366,6 +406,7 @@ async function handleMediaRequest(request: Request, isHead: boolean): Promise<Re
   const chatId = url.searchParams.get('chat_id')?.trim() ?? ''
   const msgIdRaw = url.searchParams.get('msg_id')?.trim() ?? ''
   const requestedName = url.searchParams.get('name')?.trim() ?? ''
+  const isShareMeta = url.searchParams.get('share') === '1'
   const forceDownload =
     url.searchParams.get('download') === '1' || url.searchParams.get('dl') === '1'
 
@@ -422,6 +463,57 @@ async function handleMediaRequest(request: Request, isHead: boolean): Promise<Re
     }
 
     tempForwardMsgId = forwarded.result.message_id
+
+    if (isShareMeta) {
+      const shareTag = '#fylune_share_v1'
+      let rawJson: string | null = null
+
+      if (forwarded.result.text?.startsWith(shareTag)) {
+        rawJson = forwarded.result.text.slice(shareTag.length).trim()
+      } else if (
+        forwarded.result.document &&
+        (forwarded.result.caption ?? '').startsWith(shareTag)
+      ) {
+        const docInfo = await callTelegramBot<{ file_path?: string }>(
+          botApiBase,
+          token,
+          'getFile',
+          { file_id: forwarded.result.document.file_id },
+        )
+        if (docInfo.ok && docInfo.result?.file_path) {
+          const docRes = await fetch(`${botApiBase}/file/bot${token}/${docInfo.result.file_path}`)
+          if (docRes.ok) {
+            const text = await docRes.text()
+            if (text.length <= 512 * 1024) {
+              rawJson = text.trim()
+            }
+          }
+        }
+      }
+
+      if (!rawJson) {
+        return jsonResponse(
+          404,
+          { ok: false, error: 'Shared bundle post not found or invalid format.' },
+          isHead,
+        )
+      }
+
+      try {
+        const bundle = JSON.parse(rawJson) as { v?: unknown; c?: unknown; f?: unknown }
+        if (!bundle || bundle.v !== 1 || typeof bundle.c !== 'string' || !Array.isArray(bundle.f)) {
+          return jsonResponse(
+            422,
+            { ok: false, error: 'Corrupted shared bundle manifest.' },
+            isHead,
+          )
+        }
+        return jsonResponse(200, { ok: true, bundle }, isHead)
+      } catch {
+        return jsonResponse(422, { ok: false, error: 'Malformed shared bundle JSON.' }, isHead)
+      }
+    }
+
     const media = extractMediaFromMessage(forwarded.result)
 
     if (!media) {

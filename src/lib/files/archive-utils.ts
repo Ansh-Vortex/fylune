@@ -1,4 +1,4 @@
-import { gunzipSync, unzipSync, zipSync, type Zippable } from 'fflate'
+import { Zip, ZipPassThrough, gunzipSync, unzipSync, zipSync, type Zippable } from 'fflate'
 
 export interface ArchiveEntry {
   path: string
@@ -122,7 +122,7 @@ export function inspectArchiveBytes(bytes: Uint8Array, fileName: string): Parsed
   }
 }
 
-function makeUniqueArchivePath(cleanPath: string, usedPaths: Set<string>): string {
+export function makeUniqueArchivePath(cleanPath: string, usedPaths: Set<string>): string {
   if (!usedPaths.has(cleanPath)) {
     usedPaths.add(cleanPath)
     return cleanPath
@@ -158,6 +158,168 @@ export function createZipArchive(
     tree[uniquePath] = [file.data, { level }]
   }
   return zipSync(tree)
+}
+
+interface SaveFilePickerWindow {
+  showSaveFilePicker?: (options?: {
+    suggestedName?: string
+    types?: Array<{ description?: string; accept: Record<string, string[]> }>
+  }) => Promise<{
+    createWritable: () => Promise<{
+      write: (chunk: Uint8Array) => Promise<void>
+      close: () => Promise<void>
+      abort: () => Promise<void>
+    }>
+  }>
+}
+
+const STREAM_PICKER_THRESHOLD_BYTES = 128 * 1024 * 1024
+
+export async function streamZipFilesToDownload(params: {
+  zipFileName: string
+  files: Array<{ path: string; url: string }>
+  estimatedBytes?: number
+  signal: AbortSignal
+  onProgress: (info: { doneFiles: number; totalFiles: number; bytesDone: number }) => void
+}): Promise<{ streamedToDisk: boolean; fileCount: number }> {
+  const { zipFileName, files, estimatedBytes = 0, signal, onProgress } = params
+
+  let writable: {
+    write: (chunk: Uint8Array) => Promise<void>
+    close: () => Promise<void>
+    abort: () => Promise<void>
+  } | null = null
+
+  const pickerWindow =
+    typeof window !== 'undefined' ? (window as unknown as SaveFilePickerWindow) : null
+
+  if (
+    estimatedBytes > STREAM_PICKER_THRESHOLD_BYTES &&
+    pickerWindow &&
+    typeof pickerWindow.showSaveFilePicker === 'function'
+  ) {
+    try {
+      const handle = await pickerWindow.showSaveFilePicker({
+        suggestedName: zipFileName,
+        types: [{ description: 'ZIP Archive', accept: { 'application/zip': ['.zip'] } }],
+      })
+      writable = await handle.createWritable()
+    } catch (pickerErr) {
+      if (pickerErr instanceof DOMException && pickerErr.name === 'AbortError') {
+        throw pickerErr
+      }
+      // Fall back to in-memory Blob download if picker is unsupported/blocked in current context
+      writable = null
+    }
+  }
+
+  const fallbackChunks: Uint8Array[] = []
+  let writeChain: Promise<void> = Promise.resolve()
+  let streamError: unknown = null
+
+  const zip = new Zip((err, data, final) => {
+    if (err) {
+      streamError = err
+      return
+    }
+    if (data && data.byteLength > 0) {
+      const copy = new Uint8Array(data)
+      if (writable) {
+        const w = writable
+        writeChain = writeChain.then(() => w.write(copy))
+      } else {
+        fallbackChunks.push(copy)
+      }
+    }
+    if (final && writable) {
+      const w = writable
+      writeChain = writeChain.then(() => w.close())
+    }
+  })
+
+  try {
+    const usedPaths = new Set<string>()
+    let runningBytes = 0
+
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i]
+      if (!file) continue
+      if (signal.aborted) throw new DOMException('Aborted', 'AbortError')
+
+      const res = await fetch(file.url, { signal })
+      if (!res.ok) {
+        const payload = (await res.json().catch(() => null)) as { error?: string } | null
+        throw new Error(payload?.error || `Failed downloading "${file.path}" (HTTP ${res.status})`)
+      }
+
+      const cleanPath = normalizePath(file.path) || `file-${i + 1}`
+      const uniquePath = makeUniqueArchivePath(cleanPath, usedPaths)
+      const entry = new ZipPassThrough(uniquePath)
+      zip.add(entry)
+
+      if (res.body) {
+        const reader = res.body.getReader()
+        try {
+          while (true) {
+            const { done, value } = await reader.read()
+            if (signal.aborted) {
+              await reader.cancel().catch(() => undefined)
+              throw new DOMException('Aborted', 'AbortError')
+            }
+            if (done) break
+            if (value && value.byteLength > 0) {
+              entry.push(value, false)
+              runningBytes += value.byteLength
+              onProgress({ doneFiles: i, totalFiles: files.length, bytesDone: runningBytes })
+            }
+          }
+        } catch (readErr) {
+          await reader.cancel().catch(() => undefined)
+          throw readErr
+        }
+      } else {
+        const buf = new Uint8Array(await res.arrayBuffer())
+        if (buf.byteLength > 0) {
+          entry.push(buf, false)
+          runningBytes += buf.byteLength
+        }
+      }
+
+      entry.push(new Uint8Array(0), true)
+      onProgress({ doneFiles: i + 1, totalFiles: files.length, bytesDone: runningBytes })
+      if (streamError) {
+        throw streamError instanceof Error ? streamError : new Error('ZIP streaming failed')
+      }
+    }
+
+    zip.end()
+    await writeChain
+    if (streamError) {
+      throw streamError instanceof Error ? streamError : new Error('ZIP streaming failed')
+    }
+
+    if (!writable) {
+      const blob = new Blob(
+        fallbackChunks.map((c) => new Uint8Array(c)),
+        { type: 'application/zip' },
+      )
+      const url = URL.createObjectURL(blob)
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = zipFileName
+      document.body.appendChild(anchor)
+      anchor.click()
+      anchor.remove()
+      window.setTimeout(() => URL.revokeObjectURL(url), 10_000)
+    }
+
+    return { streamedToDisk: Boolean(writable), fileCount: files.length }
+  } catch (err) {
+    if (writable) {
+      await writable.abort().catch(() => undefined)
+    }
+    throw err
+  }
 }
 
 export function guessMimeFromName(fileName: string): string {
