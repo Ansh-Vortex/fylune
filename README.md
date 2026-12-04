@@ -348,15 +348,13 @@ Fylune ships with [`vercel.json`](vercel.json) configured for SPA routing, `/cdn
 
 <div align="center">
 
-<p>
-  <a href="https://www.star-history.com/#Ansh-Vortex/fylune&Date">
-    <img src="https://img.shields.io/badge/View_Live_Star_History-Ansh--Vortex%2Ffylune-F59E0B?style=for-the-badge&logo=github&logoColor=white" alt="View Live Star History on star-history.com" />
-  </a>
-</p>
-
-<p>
-  <sub>Live GitHub star timeline populates automatically on <a href="https://www.star-history.com/#Ansh-Vortex/fylune&Date">star-history.com</a> when repository visibility is set to Public.</sub>
-</p>
+<a href="https://www.star-history.com/#Ansh-Vortex/fylune&Date">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=Ansh-Vortex/fylune&type=Date&theme=dark" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=Ansh-Vortex/fylune&type=Date" />
+   <img alt="Fylune GitHub Star History Chart" src="https://api.star-history.com/svg?repos=Ansh-Vortex/fylune&type=Date" width="760" />
+ </picture>
+</a>
 
 </div>
 
