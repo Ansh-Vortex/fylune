@@ -1,0 +1,228 @@
+import fs from 'node:fs'
+import http from 'node:http'
+import path from 'node:path'
+import { Readable } from 'node:stream'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
+const distDir = path.resolve(__dirname, 'dist')
+const relayModulePath = path.resolve(__dirname, 'dist-server', 'raw.js')
+
+function loadEnvFile(filePath) {
+  if (!fs.existsSync(filePath)) return
+  const raw = fs.readFileSync(filePath, 'utf8')
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (!trimmed || trimmed.startsWith('#')) continue
+    const eqIdx = trimmed.indexOf('=')
+    if (eqIdx <= 0) continue
+    const key = trimmed.slice(0, eqIdx).trim()
+    let val = trimmed.slice(eqIdx + 1).trim()
+    if (
+      (val.startsWith('"') && val.endsWith('"')) ||
+      (val.startsWith("'") && val.endsWith("'"))
+    ) {
+      val = val.slice(1, -1)
+    }
+    if (key && !(key in process.env)) {
+      process.env[key] = val
+    }
+  }
+}
+
+loadEnvFile(path.resolve(__dirname, '.env'))
+loadEnvFile(path.resolve(__dirname, '.env.local'))
+
+if (!fs.existsSync(distDir) || !fs.existsSync(relayModulePath)) {
+  console.error('Missing dist/ or dist-server/raw.js. Run "pnpm build" before starting server.')
+  process.exit(1)
+}
+
+const relay = await import(pathToFileURL(relayModulePath).href)
+
+const STATIC_MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.wasm': 'application/wasm',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.json': 'application/json; charset=utf-8',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+  '.txt': 'text/plain; charset=utf-8',
+}
+
+function setSecurityHeaders(res) {
+  res.setHeader('X-Content-Type-Options', 'nosniff')
+  res.setHeader('X-Frame-Options', 'DENY')
+  res.setHeader('Referrer-Policy', 'no-referrer')
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
+}
+
+async function handleRelayRequest(req, res, targetUrl) {
+  if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') {
+    res.statusCode = 405
+    res.setHeader('Allow', 'GET, HEAD, OPTIONS')
+    res.setHeader('Content-Type', 'application/json')
+    res.end(JSON.stringify({ ok: false, error: 'Method Not Allowed' }))
+    return
+  }
+
+  try {
+    const headers = new Headers()
+    for (const [k, v] of Object.entries(req.headers)) {
+      if (typeof v === 'string') headers.set(k, v)
+      else if (Array.isArray(v)) headers.set(k, v.join(', '))
+    }
+
+    const webReq = new Request(targetUrl.toString(), { method: req.method, headers })
+    const webRes =
+      req.method === 'OPTIONS'
+        ? relay.OPTIONS()
+        : req.method === 'HEAD'
+          ? await relay.HEAD(webReq)
+          : await relay.GET(webReq)
+
+    res.statusCode = webRes.status
+    webRes.headers.forEach((value, key) => {
+      res.setHeader(key, value)
+    })
+
+    if (req.method === 'HEAD' || !webRes.body) {
+      res.end()
+      return
+    }
+
+    const nodeStream = Readable.fromWeb(webRes.body)
+    const onClose = () => nodeStream.destroy()
+    res.on('close', onClose)
+    res.on('error', () => nodeStream.destroy())
+    nodeStream.on('error', (err) => {
+      res.off('close', onClose)
+      if (!res.destroyed) res.destroy(err instanceof Error ? err : undefined)
+    })
+    nodeStream.on('end', () => res.off('close', onClose))
+    nodeStream.pipe(res)
+  } catch {
+    if (!res.headersSent) {
+      res.statusCode = 500
+      res.setHeader('Content-Type', 'application/json')
+    }
+    res.end(JSON.stringify({ ok: false, error: 'Relay execution failure' }))
+  }
+}
+
+function serveStaticFile(req, res, filePath, isAsset) {
+  const ext = path.extname(filePath).toLowerCase()
+  const mime = STATIC_MIME[ext] || 'application/octet-stream'
+  const stat = fs.statSync(filePath)
+
+  setSecurityHeaders(res)
+  res.setHeader('Content-Type', mime)
+  res.setHeader('Content-Length', stat.size)
+  res.setHeader(
+    'Cache-Control',
+    isAsset ? 'public, max-age=31536000, immutable' : 'no-cache, no-store, must-revalidate',
+  )
+  res.statusCode = 200
+
+  if (req.method === 'HEAD') {
+    res.end()
+    return
+  }
+
+  const stream = fs.createReadStream(filePath)
+  stream.on('error', () => {
+    if (!res.destroyed) res.destroy()
+  })
+  res.on('close', () => stream.destroy())
+  stream.pipe(res)
+}
+
+const server = http.createServer((req, res) => {
+  const rawUrl = req.url || '/'
+  let parsed
+  try {
+    parsed = new URL(rawUrl, `http://${req.headers.host || 'localhost'}`)
+  } catch {
+    res.statusCode = 400
+    res.setHeader('Content-Type', 'application/json')
+    res.end(JSON.stringify({ ok: false, error: 'Malformed request URL' }))
+    return
+  }
+
+  // Relay routes: /api/raw and /cdn/:chatId/:msgId/:fileName
+  let relayUrl = null
+  if (parsed.pathname === '/api/raw') {
+    relayUrl = parsed
+  } else if (parsed.pathname.startsWith('/cdn/')) {
+    const parts = parsed.pathname.slice('/cdn/'.length).split('/')
+    if (parts.length >= 3 && parts[0] && parts[1]) {
+      try {
+        relayUrl = new URL('/api/raw', parsed.origin)
+        parsed.searchParams.forEach((v, k) => relayUrl.searchParams.set(k, v))
+        relayUrl.searchParams.set('chat_id', decodeURIComponent(parts[0]))
+        relayUrl.searchParams.set('msg_id', decodeURIComponent(parts[1]))
+        relayUrl.searchParams.set('name', decodeURIComponent(parts.slice(2).join('/')))
+      } catch {
+        res.statusCode = 400
+        res.setHeader('Content-Type', 'application/json')
+        res.end(JSON.stringify({ ok: false, error: 'Malformed CDN path encoding' }))
+        return
+      }
+    }
+  }
+
+  if (relayUrl) {
+    void handleRelayRequest(req, res, relayUrl)
+    return
+  }
+
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    res.statusCode = 405
+    res.setHeader('Allow', 'GET, HEAD')
+    res.end('Method Not Allowed')
+    return
+  }
+
+  let decodedPath = '/'
+  try {
+    decodedPath = decodeURIComponent(parsed.pathname)
+  } catch {
+    res.statusCode = 400
+    res.end('Bad Request')
+    return
+  }
+
+  const relativePath = decodedPath.replace(/^\/+/, '')
+  const candidate = path.resolve(distDir, relativePath || 'index.html')
+  const withinDist = candidate === distDir || candidate.startsWith(`${distDir}${path.sep}`)
+
+  if (withinDist && fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+    serveStaticFile(req, res, candidate, decodedPath.startsWith('/assets/'))
+    return
+  }
+
+  // Do not fall back to index.html for missing hashed assets
+  if (decodedPath.startsWith('/assets/')) {
+    res.statusCode = 404
+    res.end('Not Found')
+    return
+  }
+
+  const indexHtml = path.join(distDir, 'index.html')
+  serveStaticFile(req, res, indexHtml, false)
+})
+
+const port = Number(process.env.PORT || 3000)
+const host = process.env.HOST || '0.0.0.0'
+
+server.listen(port, host, () => {
+  console.log(`Fylune server running on http://${host}:${port}`)
+})

@@ -6,7 +6,9 @@
   "description": "Open-source, browser-first personal cloud storage powered by your Telegram account.",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -b && vite build",
+    "build": "tsc -b && vite build && pnpm build:relay",
+    "build:relay": "tsc api/raw.ts --target es2022 --module esnext --moduleResolution bundler --outDir dist-server --skipLibCheck",
+    "start": "node server.mjs",
     "typecheck": "tsc -b --noEmit",
     "lint": "eslint .",
     "preview": "vite preview"

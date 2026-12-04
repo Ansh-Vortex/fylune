@@ -67,7 +67,7 @@ interface WorkspaceState {
   moveItemIds: string[]
   compressItemIds: string[]
   deletePermanentIds: string[]
-  hostItemId: string | null
+  hostItemIds: string[]
 
   setSection: (section: NavSection) => void
   openFolder: (folderId: string | null) => void
@@ -93,6 +93,7 @@ interface WorkspaceState {
   setMoveItemIds: (ids: string[]) => void
   setCompressItemIds: (ids: string[]) => void
   setDeletePermanentIds: (ids: string[]) => void
+  setHostItemIds: (ids: string[]) => void
   setHostItemId: (id: string | null) => void
 
   syncDrive: (overrideTarget?: StorageTarget) => Promise<void>
@@ -206,7 +207,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   moveItemIds: [],
   compressItemIds: [],
   deletePermanentIds: [],
-  hostItemId: null,
+  hostItemIds: [],
 
   setSection: (section) => {
     set({
@@ -298,7 +299,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   setMoveItemIds: (moveItemIds) => set({ moveItemIds }),
   setCompressItemIds: (compressItemIds) => set({ compressItemIds }),
   setDeletePermanentIds: (deletePermanentIds) => set({ deletePermanentIds }),
-  setHostItemId: (hostItemId) => set({ hostItemId }),
+  setHostItemIds: (hostItemIds) => set({ hostItemIds }),
+  setHostItemId: (hostItemId) => set({ hostItemIds: hostItemId ? [hostItemId] : [] }),
 
   syncDrive: async (overrideTarget) => {
     const target = overrideTarget ?? getTarget()
@@ -1190,6 +1192,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       lastSyncedAt: null,
       clipboard: null,
       viewerItemId: null,
+      hostItemIds: [],
       targetPickerOpen: false,
     })
   },

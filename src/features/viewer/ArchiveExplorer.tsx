@@ -27,9 +27,15 @@ interface ArchiveExplorerProps {
   bytes: Uint8Array
   fileName: string
   parentId: string | null
+  readOnly?: boolean
 }
 
-export function ArchiveExplorer({ bytes, fileName, parentId }: ArchiveExplorerProps) {
+export function ArchiveExplorer({
+  bytes,
+  fileName,
+  parentId,
+  readOnly = false,
+}: ArchiveExplorerProps) {
   const createFolder = useWorkspaceStore((s) => s.createFolder)
   const uploadRawBytes = useWorkspaceStore((s) => s.uploadRawBytes)
 
@@ -206,19 +212,21 @@ export function ArchiveExplorer({ bytes, fileName, parentId }: ArchiveExplorerPr
           </span>
         </div>
 
-        <Button
-          type="button"
-          size="sm"
-          disabled={extracting || fileEntries.length === 0}
-          onClick={() => void handleExtractAllToDrive()}
-        >
-          {extracting ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          ) : (
-            <FolderUp className="h-3.5 w-3.5" />
-          )}
-          Extract all to Cloud Folder
-        </Button>
+        {!readOnly && (
+          <Button
+            type="button"
+            size="sm"
+            disabled={extracting || fileEntries.length === 0}
+            onClick={() => void handleExtractAllToDrive()}
+          >
+            {extracting ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <FolderUp className="h-3.5 w-3.5" />
+            )}
+            Extract all to Cloud Folder
+          </Button>
+        )}
       </div>
 
       {/* Breadcrumbs + Search */}
@@ -347,16 +355,18 @@ export function ArchiveExplorer({ bytes, fileName, parentId }: ArchiveExplorerPr
                       >
                         <Download className="h-3.5 w-3.5" />
                       </Button>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-sm"
-                        disabled={extracting}
-                        title="Extract to Telegram Drive"
-                        onClick={() => void handleUploadEntryToDrive(entry)}
-                      >
-                        <Upload className="h-3.5 w-3.5" />
-                      </Button>
+                      {!readOnly && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-sm"
+                          disabled={extracting}
+                          title="Extract to Telegram Drive"
+                          onClick={() => void handleUploadEntryToDrive(entry)}
+                        >
+                          <Upload className="h-3.5 w-3.5" />
+                        </Button>
+                      )}
                     </>
                   )}
                 </div>

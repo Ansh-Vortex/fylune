@@ -1,0 +1,10 @@
+node_modules
+dist
+dist-server
+.git
+.env
+.env.local
+.env.*.local
+*.log
+docs/media/*.mp4
+docs/media/*.gif

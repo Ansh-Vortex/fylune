@@ -182,7 +182,7 @@ export function FileDetailsPanel() {
                   </Button>
                 )}
 
-                {!item.trashed && item.messageId && (
+                {!item.trashed && (item.messageId || item.category === 'folder') && (
                   <Button
                     type="button"
                     variant="outline"

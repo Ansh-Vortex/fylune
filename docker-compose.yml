@@ -1,0 +1,16 @@
+services:
+  fylune:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: fylune
+    restart: unless-stopped
+    ports:
+      - "${PORT:-3000}:3000"
+    environment:
+      PORT: "3000"
+      # Optional: enable /cdn/* public CDN & GoFile-style /s/* share pages
+      TELEGRAM_BOT_TOKEN: "${TELEGRAM_BOT_TOKEN:-}"
+      TELEGRAM_CACHE_CHAT_ID: "${TELEGRAM_CACHE_CHAT_ID:-}"
+      TELEGRAM_BOT_API_URL: "${TELEGRAM_BOT_API_URL:-}"
+      TELEGRAM_ALLOWED_CHAT_IDS: "${TELEGRAM_ALLOWED_CHAT_IDS:-}"

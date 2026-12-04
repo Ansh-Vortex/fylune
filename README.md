@@ -108,6 +108,14 @@
       </a>
     </td>
   </tr>
+  <tr>
+    <td colspan="2" align="center">
+      <strong>Public Multi-File Share Portal (GoFile-Style <code>/s/...</code> — Zero Login Required for Visitors)</strong><br /><br />
+      <a href="docs/media/showcase-public-share.png">
+        <img src="docs/media/showcase-public-share.png" alt="Public multi-file GoFile-style share page showing file count, total size, inline previews, and Download All ZIP" width="88%" />
+      </a>
+    </td>
+  </tr>
 </table>
 
 ---
@@ -158,6 +166,7 @@
 - **Universal OS <-> Fylune Clipboard**: Copy screenshots, files, or text snippets from your OS and paste straight into Fylune (`Ctrl/Cmd + V`), or copy drive images/code (`Ctrl/Cmd + C`) back onto your OS clipboard.
 - **Archive Explorer & Compressor (`fflate`)**: Inspect `.zip` and `.gz` archives inline, preview entries, extract single items or whole archives into Telegram folders, and compress selections to `.zip`.
 - **File Integrity & Hosting**: Compute **SHA-256 checksums** in the Details inspector and generate Fylune deep links (`#open=`, `#dl=`), inline Data URIs (`<= 2 MB`), or `/cdn/*` direct URLs.
+- **Public Multi-File Share Pages (`/s/...`, Zero Login for Recipients)**: Share **1 file, multiple selected files, or entire nested folders** as one clean transfer page displaying bundle title, file count, total size, inline previews, per-file downloads, and **Download All / Download Selected (`.zip`)** without requiring visitors to sign into Telegram.
 
 ### Built-In Viewers & Players
 - **Theater Video Player**: Seek bar, playback speed (`0.5x–2x`), volume, Picture-in-Picture, fullscreen, codec fallback notice, and media hotkeys.
@@ -233,7 +242,7 @@ Read the full state machine, transport lifecycle, and storage design in [docs/AR
 │   ├── features/
 │   │   ├── dashboard/                      # Sidebar, MobileSidebarSheet, CommandPalette, Shortcuts
 │   │   ├── files/                          # FileWorkspace, FileTable, FileGrid, DetailsPanel, Dialogs
-│   │   ├── hosting/                        # HostLinkDialog (/cdn/*, #open=, #dl=, Data URI)
+│   │   ├── hosting/                        # HostLinkDialog (multi-file bundles, /cdn/*) & PublicShareView (/s/*)
 │   │   ├── lock/                           # LockScreen & SetPasscodeDialog (PBKDF2-SHA256)
 │   │   ├── onboarding/                     # ApiCredentialsPanel, QR/Phone auth, SecurityDisclosure
 │   │   ├── settings/                       # Storage target switcher, cache stats, relay & wipe
@@ -242,15 +251,18 @@ Read the full state machine, transport lifecycle, and storage design in [docs/AR
 │   │   └── viewer/                         # VideoPlayer, AudioPlayer, Lightbox, PDF, Archive, Code
 │   ├── lib/
 │   │   ├── crypto/                         # checksum.ts (SHA-256) & passcode.ts (PBKDF2)
-│   │   ├── files/                          # archive, clipboard, drag, hosting, media-cache
+│   │   ├── files/                          # archive, clipboard, drag, hosting, media-cache, share-bundle
 │   │   ├── storage/                        # idb-vault.ts (typed IndexedDB persistence)
 │   │   └── telegram/                       # auth, drive, client-manager, profile, target services
 │   ├── stores/                             # useAuthStore, useTransferStore, useWorkspaceStore
 │   └── styles/globals.css                  # Tailwind v4 tokens & Geist variable typography
 ├── .env.example                            # Optional credential & relay template
 ├── CONTRIBUTING.md                         # Contributor workflow & standards
+├── Dockerfile                              # Multi-stage Node 22 Alpine self-hosting container
+├── docker-compose.yml                      # One-command self-hosted Fylune + CDN relay stack
 ├── LICENSE                                 # MIT License
 ├── SECURITY.md                             # Security boundaries & vulnerability policy
+├── server.mjs                              # Standalone Node HTTP server (dist/ + /api/raw + /cdn/*)
 ├── vercel.json                             # Vercel rewrites & sandbox CSP headers
 └── vite.config.ts                          # Vite 8 build & local /api/raw dev middleware
 ```
@@ -321,6 +333,29 @@ Fylune ships with [`vercel.json`](vercel.json) configured for SPA routing, `/cdn
 | `TELEGRAM_CACHE_CHAT_ID` | Server-only (`api/raw.ts`) | Optional | Separate private log channel so temporary relay forwards stay hidden |
 | `TELEGRAM_BOT_API_URL` | Server-only (`api/raw.ts`) | Optional | Self-hosted Bot API base URL to raise file relay limit from `20 MB` to `2 GB` |
 | `TELEGRAM_ALLOWED_CHAT_IDS` | Server-only (`api/raw.ts`) | Optional | Comma-separated allowlist of permitted chat IDs (`-100...`) |
+
+<details>
+<summary><strong>Self-Hosting with Docker or Node.js (VPS / Coolify / Own Domain)</strong></summary>
+
+To host Fylune publicly on your own domain with full `/s/...` public multi-file share pages and `/cdn/...` direct streaming:
+
+#### Option 1 — Docker Compose (Recommended)
+```bash
+cp .env.example .env.local
+# Add TELEGRAM_BOT_TOKEN=<your_bot_token> inside .env.local (optional: PORT=3000)
+docker compose up -d --build
+```
+
+#### Option 2 — Standalone Node.js Server
+```bash
+pnpm install
+pnpm build
+TELEGRAM_BOT_TOKEN=your_bot_token PORT=3000 pnpm start
+```
+
+Put Nginx or Caddy with HTTPS in front of port `3000`. Fylune automatically serves `dist/`, routes `/s/...` public share bundles without requiring login, and streams `/cdn/...` directly through `api/raw.ts`.
+
+</details>
 
 <details>
 <summary><strong>Other Static Hosting Options (Cloudflare Pages, Netlify, Nginx/Caddy)</strong></summary>

@@ -6,6 +6,8 @@ import {
   Copy,
   Download,
   ExternalLink,
+  FolderArchive,
+  Globe,
   Info,
   Link2,
   Loader2,
@@ -26,14 +28,21 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { FileIcon } from '@/features/files/FileIcon'
-import { formatCategoryLabel } from '@/features/files/types'
+import { formatCategoryLabel, inferFileCategory } from '@/features/files/types'
 import {
   buildHostingLinks,
   bytesToDataUri,
   checkHostingRelayHealth,
   INLINE_DATA_URI_MAX_BYTES,
+  normalizeHostingOrigin,
   type RelayHealthStatus,
 } from '@/lib/files/hosting-utils'
+import {
+  buildPublicShareUrl,
+  buildSharedFileCdnUrl,
+  collectShareBundleFiles,
+  defaultShareBundleTitle,
+} from '@/lib/files/share-bundle'
 import { downloadDriveItemBytes } from '@/lib/telegram/drive-service'
 import { cn, formatBytes } from '@/lib/utils'
 import { useAuthStore } from '@/stores/useAuthStore'
@@ -105,29 +114,51 @@ function LinkCopyCard({
 }
 
 export function HostLinkDialog() {
-  const hostItemId = useWorkspaceStore((s) => s.hostItemId)
-  const setHostItemId = useWorkspaceStore((s) => s.setHostItemId)
+  const hostItemIds = useWorkspaceStore((s) => s.hostItemIds)
+  const setHostItemIds = useWorkspaceStore((s) => s.setHostItemIds)
   const items = useWorkspaceStore((s) => s.items)
   const setTargetPickerOpen = useWorkspaceStore((s) => s.setTargetPickerOpen)
 
   const storageTarget = useAuthStore((s) => s.storageTarget)
   const hostingRelayUrl = useAuthStore((s) => s.hostingRelayUrl)
 
-  const item = React.useMemo(
-    () => items.find((i) => i.id === hostItemId) ?? null,
-    [items, hostItemId],
+  const selectedItems = React.useMemo(
+    () => items.filter((i) => hostItemIds.includes(i.id)),
+    [items, hostItemIds],
   )
+  const isOpen = hostItemIds.length > 0 && selectedItems.length > 0
+  const selectionKey = hostItemIds.join(',')
+
+  const sharedFiles = React.useMemo(
+    () => collectShareBundleFiles(items, selectedItems),
+    [items, selectedItems],
+  )
+  const totalSharedBytes = React.useMemo(
+    () => sharedFiles.reduce((acc, f) => acc + f.s, 0),
+    [sharedFiles],
+  )
+
+  const singleItem =
+    selectedItems.length === 1 && selectedItems[0]?.category !== 'folder'
+      ? (selectedItems[0] ?? null)
+      : null
 
   const [health, setHealth] = React.useState<RelayHealthStatus | null>(null)
   const [checkingHealth, setCheckingHealth] = React.useState(false)
   const [showRelayHelp, setShowRelayHelp] = React.useState(true)
+  const [titleDraft, setTitleDraft] = React.useState<{ key: string; value: string } | null>(null)
+  const [shareCreatedAt] = React.useState(() => Date.now())
   const [dataUriState, setDataUriState] = React.useState<{ itemId: string; uri: string } | null>(
     null,
   )
   const [generatingUri, setGeneratingUri] = React.useState(false)
 
+  const defaultTitle = defaultShareBundleTitle(selectedItems)
+  const effectiveTitle =
+    titleDraft && titleDraft.key === selectionKey ? titleDraft.value : defaultTitle
+
   const dataUri =
-    dataUriState && hostItemId && dataUriState.itemId === hostItemId ? dataUriState.uri : null
+    dataUriState && singleItem && dataUriState.itemId === singleItem.id ? dataUriState.uri : null
 
   const runHealthCheck = React.useCallback(async () => {
     setCheckingHealth(true)
@@ -137,7 +168,7 @@ export function HostLinkDialog() {
   }, [hostingRelayUrl])
 
   React.useEffect(() => {
-    if (!hostItemId) return
+    if (!isOpen) return
     let cancelled = false
     void (async () => {
       const result = await checkHostingRelayHealth(hostingRelayUrl)
@@ -148,22 +179,48 @@ export function HostLinkDialog() {
     return () => {
       cancelled = true
     }
-  }, [hostItemId, hostingRelayUrl])
+  }, [hostingRelayUrl, isOpen])
 
-  const links = item
+  const isSavedMessages = storageTarget?.kind === 'saved' || storageTarget?.peerId === 'me'
+  const chatId = storageTarget && storageTarget.peerId !== 'me' ? String(storageTarget.peerId) : null
+  const customRelay =
+    hostingRelayUrl.trim() && /^https?:\/\//i.test(hostingRelayUrl.trim())
+      ? normalizeHostingOrigin(hostingRelayUrl)
+      : undefined
+
+  const publicBundle = React.useMemo(() => {
+    if (!chatId || sharedFiles.length === 0) return null
+    return {
+      v: 1 as const,
+      t: effectiveTitle.trim() || defaultTitle,
+      c: chatId,
+      ...(customRelay ? { r: customRelay } : {}),
+      d: shareCreatedAt,
+      f: sharedFiles,
+    }
+  }, [chatId, customRelay, defaultTitle, effectiveTitle, shareCreatedAt, sharedFiles])
+
+  const publicShare = React.useMemo(() => {
+    if (!publicBundle) return null
+    return buildPublicShareUrl({
+      bundle: publicBundle,
+      baseUrl: hostingRelayUrl,
+    })
+  }, [hostingRelayUrl, publicBundle])
+
+  const singleLinks = singleItem
     ? buildHostingLinks({
-        item,
+        item: singleItem,
         target: storageTarget,
         baseUrl: hostingRelayUrl,
       })
     : null
 
-  const isSavedMessages = storageTarget?.kind === 'saved' || storageTarget?.peerId === 'me'
-  const cdnReady = Boolean(links?.rawInlineUrl && health?.configured && !isSavedMessages)
+  const cdnReady = Boolean(chatId && health?.configured && !isSavedMessages)
 
-  const isImage = item?.category === 'image'
-  const isVideo = item?.category === 'video'
-  const isAudio = item?.category === 'audio'
+  const isImage = singleItem?.category === 'image'
+  const isVideo = singleItem?.category === 'video'
+  const isAudio = singleItem?.category === 'audio'
   const isEmbeddableMedia = isImage || isVideo || isAudio
 
   const copySnippet = async (title: string, text: string) => {
@@ -176,16 +233,16 @@ export function HostLinkDialog() {
   }
 
   const handleGenerateDataUri = async () => {
-    if (!item?.messageId) return
-    if (item.sizeBytes > INLINE_DATA_URI_MAX_BYTES) {
+    if (!singleItem?.messageId) return
+    if (singleItem.sizeBytes > INLINE_DATA_URI_MAX_BYTES) {
       toast.error('Inline image embeds work for files up to 2 MB.')
       return
     }
     setGeneratingUri(true)
     try {
-      const bytes = await downloadDriveItemBytes({ messageId: item.messageId })
-      const uri = await bytesToDataUri(bytes, item.mimeType)
-      setDataUriState({ itemId: item.id, uri })
+      const bytes = await downloadDriveItemBytes({ messageId: singleItem.messageId })
+      const uri = await bytesToDataUri(bytes, singleItem.mimeType)
+      setDataUriState({ itemId: singleItem.id, uri })
       toast.success('Inline embed ready to copy')
     } catch {
       toast.error('Unable to download file bytes from Telegram.')
@@ -194,39 +251,57 @@ export function HostLinkDialog() {
     }
   }
 
-  const safeNameAttr = item?.name.replace(/"/g, '&quot;') ?? 'file'
+  const closeDialog = () => {
+    setTitleDraft(null)
+    setHostItemIds([])
+  }
+
+  const safeNameAttr = singleItem?.name.replace(/"/g, '&quot;') ?? 'file'
 
   return (
-    <Dialog open={Boolean(item)} onOpenChange={(open) => !open && setHostItemId(null)}>
-      <DialogContent className="max-h-[88vh] overflow-y-auto sm:max-w-lg">
-        {item && links && (
+    <Dialog open={isOpen} onOpenChange={(open) => !open && closeDialog()}>
+      <DialogContent className="max-h-[88vh] overflow-y-auto sm:max-w-xl">
+        {isOpen && (
           <>
             <DialogHeader>
               <DialogTitle className="flex items-center gap-2">
                 <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-primary/12 text-primary">
                   <Share2 className="h-3.5 w-3.5" />
                 </span>
-                Share &amp; Hosting Links
+                {sharedFiles.length > 1
+                  ? 'Share Public File Bundle'
+                  : 'Share & Hosting Links'}
               </DialogTitle>
               <DialogDescription>
-                {isImage
-                  ? 'Show this image in any website or share a direct download link.'
-                  : isVideo || isAudio
-                    ? 'Stream directly in HTML5 players or share an instant download button.'
-                    : 'Share or place this instant zero-redirect link on your Download button.'}
+                {sharedFiles.length > 1
+                  ? 'Generate one public share page listing all selected files with total size, previews, and batch ZIP download.'
+                  : 'Share a dedicated GoFile-style transfer page, direct media src URL, or zero-redirect download link.'}
               </DialogDescription>
             </DialogHeader>
 
             <div className="space-y-4">
-              {/* File Identity Header */}
+              {/* Bundle / File Header */}
               <div className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface-subtle/70 px-3.5 py-2.5">
                 <div className="flex min-w-0 items-center gap-2.5">
-                  <FileIcon category={item.category} size="md" />
+                  {singleItem ? (
+                    <FileIcon category={singleItem.category} size="md" />
+                  ) : (
+                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-border bg-background text-foreground">
+                      <FolderArchive className="h-4 w-4" />
+                    </div>
+                  )}
                   <div className="min-w-0">
-                    <p className="truncate text-[13px] font-medium text-foreground">{item.name}</p>
+                    <p className="truncate text-[13px] font-medium text-foreground">
+                      {effectiveTitle || defaultTitle}
+                    </p>
                     <p className="text-[11.5px] text-muted-foreground">
-                      {formatCategoryLabel(item.category, item.extension)} ·{' '}
-                      <span className="font-mono tabular-nums">{formatBytes(item.sizeBytes)}</span>
+                      {singleItem
+                        ? formatCategoryLabel(singleItem.category, singleItem.extension)
+                        : `${sharedFiles.length} ${sharedFiles.length === 1 ? 'file' : 'files'} included`}{' '}
+                      ·{' '}
+                      <span className="font-mono tabular-nums">
+                        {formatBytes(totalSharedBytes)}
+                      </span>
                     </p>
                   </div>
                 </div>
@@ -237,319 +312,426 @@ export function HostLinkDialog() {
                   </Badge>
                 ) : (
                   <Badge variant="outline" className="shrink-0 text-muted-foreground">
-                    App Link
+                    {isSavedMessages ? 'Channel Needed' : 'Relay Needed'}
                   </Badge>
                 )}
               </div>
 
-              {/* Notice for non-media files explaining browser src limits */}
-              {!isEmbeddableMedia && (
-                <div className="flex items-start gap-2.5 rounded-xl border border-border bg-surface-subtle/60 px-3.5 py-2.5 text-[12px] text-muted-foreground">
-                  <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" />
-                  <p>
-                    Browsers only play images, videos, and audio inside{' '}
-                    <code className="font-mono text-foreground">src="..."</code> tags. Use the
-                    direct download link below on a <strong className="font-medium text-foreground">Download</strong>{' '}
-                    button so clicking it starts saving immediately with no redirects.
-                  </p>
+              {sharedFiles.length === 0 ? (
+                <div className="rounded-xl border border-border bg-surface-subtle/60 p-4 text-[12.5px] text-muted-foreground">
+                  The selected folder has no uploaded files yet. Upload at least one file before
+                  creating a share link.
                 </div>
-              )}
-
-              {/* PUBLIC CDN CARDS (active when Vercel bot relay is configured for a Channel/Group) */}
-              {cdnReady && links.rawInlineUrl && links.rawDownloadUrl && (
+              ) : (
                 <>
-                  {isEmbeddableMedia && (
-                    <LinkCopyCard
-                      primary
-                      label={
-                        isImage
-                          ? 'Image src Link (Shows directly in <img>)'
-                          : isVideo
-                            ? 'Video src Stream Link (Plays in <video>)'
-                            : 'Audio src Stream Link (Plays in <audio>)'
-                      }
-                      hint="Drop this URL directly into your HTML src attribute — streams straight with no redirect."
-                      value={links.rawInlineUrl}
-                      actions={
-                        <>
-                          {isImage && (
-                            <>
-                              <Button
-                                type="button"
-                                variant="outline"
-                                size="sm"
-                                onClick={() =>
-                                  void copySnippet(
-                                    '<img> code',
-                                    `<img src="${links.rawInlineUrl}" alt="${safeNameAttr}" />`,
-                                  )
-                                }
-                              >
-                                <Code2 className="h-3 w-3" />
-                                Copy &lt;img&gt;
-                              </Button>
-                              <Button
-                                type="button"
-                                variant="outline"
-                                size="sm"
-                                onClick={() =>
-                                  void copySnippet(
-                                    'Markdown image',
-                                    `![${item.name}](${links.rawInlineUrl})`,
-                                  )
-                                }
-                              >
-                                Markdown
-                              </Button>
-                            </>
-                          )}
-
-                          {isVideo && (
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              onClick={() =>
-                                void copySnippet(
-                                  '<video> player code',
-                                  `<video src="${links.rawInlineUrl}" controls playsinline></video>`,
-                                )
-                              }
-                            >
-                              <Code2 className="h-3 w-3" />
-                              Copy &lt;video&gt;
-                            </Button>
-                          )}
-
-                          {isAudio && (
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              onClick={() =>
-                                void copySnippet(
-                                  '<audio> player code',
-                                  `<audio src="${links.rawInlineUrl}" controls></audio>`,
-                                )
-                              }
-                            >
-                              <Code2 className="h-3 w-3" />
-                              Copy &lt;audio&gt;
-                            </Button>
-                          )}
-
-                          <Button type="button" variant="ghost" size="sm" asChild>
-                            <a href={links.rawInlineUrl} target="_blank" rel="noreferrer">
-                              <ExternalLink className="h-3 w-3" />
-                              Preview link
-                            </a>
-                          </Button>
-                        </>
-                      }
-                    />
-                  )}
-
-                  <LinkCopyCard
-                    primary={!isEmbeddableMedia}
-                    label="Instant Download Link (Background · No Webpage Opens)"
-                    hint="Put this inside any Download button — clicking starts the browser download directly in the background with zero redirects."
-                    value={links.rawDownloadUrl}
-                    actions={
-                      <>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          onClick={() =>
-                            void copySnippet(
-                              'Download button HTML',
-                              `<a href="${links.rawDownloadUrl}" download="${safeNameAttr}"><button type="button">Download</button></a>`,
-                            )
-                          }
-                        >
-                          <Download className="h-3 w-3" />
-                          Copy Download Button HTML
-                        </Button>
-                      </>
-                    }
-                  />
-                </>
-              )}
-
-              {/* ALWAYS-AVAILABLE CLIENT / APP LINKS */}
-              <div className="space-y-3">
-                <LinkCopyCard
-                  primary={!cdnReady && isEmbeddableMedia}
-                  label="Fylune Share Link"
-                  hint="Opens this file inside your signed-in Fylune drive."
-                  value={links.appOpenUrl}
-                  actions={
-                    links.telegramLink ? (
-                      <Button type="button" variant="outline" size="sm" asChild>
-                        <a href={links.telegramLink} target="_blank" rel="noreferrer">
-                          <ExternalLink className="h-3 w-3" />
-                          Open in Telegram
-                        </a>
-                      </Button>
-                    ) : undefined
-                  }
-                />
-
-                {!cdnReady && (
-                  <LinkCopyCard
-                    primary={!isEmbeddableMedia}
-                    label="Session Download Link (Opens Tab to Download)"
-                    hint="Without a Bot CDN configured below, clicking this link opens Fylune briefly to fetch the file from your Telegram session."
-                    value={links.appDownloadUrl}
-                  />
-                )}
-              </div>
-
-              {/* Zero-server Inline Data URL for small images / assets (<= 2 MB) */}
-              {isImage && item.messageId && item.sizeBytes <= INLINE_DATA_URI_MAX_BYTES && (
-                <div className="space-y-2.5 rounded-xl border border-border bg-background p-3.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <Sparkles className="h-3.5 w-3.5 text-indigo-500" />
-                      <div>
-                        <p className="text-[12.5px] font-medium text-foreground">
-                          Zero-Server Image Embed
-                        </p>
-                        <p className="text-[11.5px] text-muted-foreground">
-                          Creates an inline <code className="font-mono">data:</code> URL for{' '}
-                          <code className="font-mono">&lt;img src="..."&gt;</code> with no server
-                          needed.
-                        </p>
+                  {/* Public GoFile-Style Multi-File Share Page Card */}
+                  {publicShare && !isSavedMessages && (
+                    <div className="space-y-3 rounded-xl border border-primary/30 bg-primary/[0.04] p-3.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <Globe className="h-4 w-4 text-primary" />
+                          <div>
+                            <p className="text-[12.5px] font-semibold text-foreground">
+                              Public Share Page ({sharedFiles.length}{' '}
+                              {sharedFiles.length === 1 ? 'file' : 'files'} ·{' '}
+                              {formatBytes(totalSharedBytes)})
+                            </p>
+                            <p className="text-[11.5px] text-muted-foreground">
+                              Anyone with this link can view file info, preview media, and download
+                              all files without logging into Telegram.
+                            </p>
+                          </div>
+                        </div>
                       </div>
-                    </div>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={generatingUri}
-                      onClick={() => void handleGenerateDataUri()}
-                    >
-                      {generatingUri ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Link2 className="h-3.5 w-3.5" />
-                      )}
-                      {dataUri ? 'Refresh' : 'Create embed'}
-                    </Button>
-                  </div>
 
-                  {dataUri && (
-                    <LinkCopyCard
-                      label="Inline Image Data URL"
-                      value={dataUri}
-                      actions={
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          onClick={() =>
-                            void copySnippet(
-                              '<img> HTML code',
-                              `<img src="${dataUri}" alt="${safeNameAttr}" />`,
-                            )
-                          }
+                      <div className="space-y-1.5">
+                        <label
+                          htmlFor="share-bundle-title"
+                          className="block text-[11px] font-medium text-muted-foreground"
                         >
-                          <Code2 className="h-3 w-3" />
-                          Copy &lt;img&gt;
-                        </Button>
-                      }
-                    />
+                          Share page title
+                        </label>
+                        <Input
+                          id="share-bundle-title"
+                          value={effectiveTitle}
+                          onChange={(e) =>
+                            setTitleDraft({ key: selectionKey, value: e.target.value })
+                          }
+                          placeholder="Bundle title shown to visitors"
+                          className="h-8 bg-background text-[12.5px]"
+                        />
+                      </div>
+
+                      <LinkCopyCard
+                        primary
+                        label="Share Page URL"
+                        value={publicShare.url}
+                        actions={
+                          <>
+                            <Button type="button" variant="outline" size="sm" asChild>
+                              <a href={publicShare.url} target="_blank" rel="noreferrer">
+                                <ExternalLink className="h-3 w-3" />
+                                Preview Share Page
+                              </a>
+                            </Button>
+                            {sharedFiles.length > 1 && cdnReady && publicBundle && (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                onClick={() => {
+                                  const allUrls = sharedFiles
+                                    .map((f) => buildSharedFileCdnUrl(publicBundle, f, true))
+                                    .join('\n')
+                                  void copySnippet('all direct links', allUrls)
+                                }}
+                              >
+                                <Copy className="h-3 w-3" />
+                                Copy all {sharedFiles.length} CDN URLs
+                              </Button>
+                            )}
+                          </>
+                        }
+                      />
+                    </div>
                   )}
-                </div>
-              )}
 
-              {/* Clear 3-step Setup Instructions when CDN relay isn't active */}
-              {!cdnReady && (
-                <div className="rounded-xl border border-border bg-surface-subtle/50">
-                  <button
-                    type="button"
-                    onClick={() => setShowRelayHelp((prev) => !prev)}
-                    className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-[12px] font-medium text-foreground transition-colors hover:bg-accent/50 cursor-pointer"
-                  >
-                    <span>Enable Background Downloads &amp; &lt;img&gt; / &lt;video&gt; CDN Links (No Webpage Opens)</span>
-                    <ChevronDown
-                      className={cn(
-                        'h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform duration-150',
-                        showRelayHelp && 'rotate-180',
-                      )}
-                    />
-                  </button>
-
-                  {showRelayHelp && (
-                    <div className="space-y-3 border-t border-border-subtle px-3.5 py-3 text-[12px] leading-relaxed text-muted-foreground">
-                      <ol className="list-decimal space-y-1.5 pl-4">
-                        <li>
-                          Create a bot with <strong className="text-foreground">@BotFather</strong> and
-                          copy its token.
-                        </li>
-                        <li>
-                          {isSavedMessages ? (
-                            <>
-                              Switch storage from <strong className="text-foreground">Saved Messages</strong> to a{' '}
-                              <strong className="text-foreground">Channel or Group</strong> and add the bot
-                              as Administrator.
-                            </>
-                          ) : (
-                            <>
-                              Add that bot as <strong className="text-foreground">Administrator</strong> in{' '}
-                              <strong className="text-foreground">{storageTarget?.title}</strong>.
-                            </>
-                          )}
-                        </li>
-                        <li>
-                          Add <code className="font-mono text-foreground">TELEGRAM_BOT_TOKEN=your_token</code> to{' '}
-                          <code className="font-mono text-foreground">.env.local</code> (when running locally)
-                          or <strong className="text-foreground">Vercel Environment Variables</strong>, then
-                          restart/redeploy. Your links become silent <code className="font-mono text-foreground">/cdn/...</code>{' '}
-                          URLs that download in the background with zero page opening.
-                        </li>
-                      </ol>
-
-                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                        {isSavedMessages && (
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            onClick={() => {
-                              setHostItemId(null)
-                              window.setTimeout(() => setTargetPickerOpen(true), 20)
-                            }}
+                  {/* Included files compact list when sharing multiple files or folders */}
+                  {sharedFiles.length > 1 && (
+                    <div className="overflow-hidden rounded-xl border border-border bg-background">
+                      <div className="flex items-center justify-between border-b border-border-subtle bg-surface-subtle/60 px-3 py-2 text-[11.5px] font-medium text-muted-foreground">
+                        <span>Included files ({sharedFiles.length})</span>
+                        <span className="font-mono tabular-nums">
+                          Total {formatBytes(totalSharedBytes)}
+                        </span>
+                      </div>
+                      <div className="max-h-36 divide-y divide-border-subtle overflow-y-auto">
+                        {sharedFiles.map((file, idx) => (
+                          <div
+                            key={`${file.id}-${idx}`}
+                            className="flex items-center justify-between gap-2 px-3 py-2 text-[12px]"
                           >
-                            Switch to Channel / Group
-                          </Button>
-                        )}
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          disabled={checkingHealth}
-                          onClick={() => void runHealthCheck()}
-                        >
-                          <RefreshCw
-                            className={cn('h-3 w-3', checkingHealth && 'animate-spin')}
-                          />
-                          Check CDN status
-                        </Button>
-                        {health && !health.configured && (
-                          <span className="text-[11px] text-muted-foreground">
-                            CDN not detected on this URL yet
-                          </span>
-                        )}
+                            <div className="flex min-w-0 items-center gap-2">
+                              <FileIcon
+                                category={inferFileCategory(file.n, file.m)}
+                                size="sm"
+                              />
+                              <span className="truncate font-medium text-foreground">
+                                {file.p ? `${file.p}/${file.n}` : file.n}
+                              </span>
+                            </div>
+                            <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+                              {formatBytes(file.s)}
+                            </span>
+                          </div>
+                        ))}
                       </div>
                     </div>
                   )}
-                </div>
+
+                  {/* Single-File Direct CDN & Client Links */}
+                  {singleItem && singleLinks && (
+                    <>
+                      {!isEmbeddableMedia && (
+                        <div className="flex items-start gap-2.5 rounded-xl border border-border bg-surface-subtle/60 px-3.5 py-2.5 text-[12px] text-muted-foreground">
+                          <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" />
+                          <p>
+                            Browsers only render images, videos, and audio inside{' '}
+                            <code className="font-mono text-foreground">src="..."</code> tags. Use
+                            the direct download link below or the Public Share Page link above.
+                          </p>
+                        </div>
+                      )}
+
+                      {cdnReady && singleLinks.rawInlineUrl && singleLinks.rawDownloadUrl && (
+                        <>
+                          {isEmbeddableMedia && (
+                            <LinkCopyCard
+                              label={
+                                isImage
+                                  ? 'Image src Link (Shows directly in <img>)'
+                                  : isVideo
+                                    ? 'Video src Stream Link (Plays in <video>)'
+                                    : 'Audio src Stream Link (Plays in <audio>)'
+                              }
+                              hint="Embed this URL directly in HTML src attributes with zero redirects."
+                              value={singleLinks.rawInlineUrl}
+                              actions={
+                                <>
+                                  {isImage && (
+                                    <>
+                                      <Button
+                                        type="button"
+                                        variant="outline"
+                                        size="sm"
+                                        onClick={() =>
+                                          void copySnippet(
+                                            '<img> code',
+                                            `<img src="${singleLinks.rawInlineUrl}" alt="${safeNameAttr}" />`,
+                                          )
+                                        }
+                                      >
+                                        <Code2 className="h-3 w-3" />
+                                        Copy &lt;img&gt;
+                                      </Button>
+                                      <Button
+                                        type="button"
+                                        variant="outline"
+                                        size="sm"
+                                        onClick={() =>
+                                          void copySnippet(
+                                            'Markdown image',
+                                            `![${singleItem.name}](${singleLinks.rawInlineUrl})`,
+                                          )
+                                        }
+                                      >
+                                        Markdown
+                                      </Button>
+                                    </>
+                                  )}
+
+                                  {isVideo && (
+                                    <Button
+                                      type="button"
+                                      variant="outline"
+                                      size="sm"
+                                      onClick={() =>
+                                        void copySnippet(
+                                          '<video> player code',
+                                          `<video src="${singleLinks.rawInlineUrl}" controls playsinline></video>`,
+                                        )
+                                      }
+                                    >
+                                      <Code2 className="h-3 w-3" />
+                                      Copy &lt;video&gt;
+                                    </Button>
+                                  )}
+
+                                  {isAudio && (
+                                    <Button
+                                      type="button"
+                                      variant="outline"
+                                      size="sm"
+                                      onClick={() =>
+                                        void copySnippet(
+                                          '<audio> player code',
+                                          `<audio src="${singleLinks.rawInlineUrl}" controls></audio>`,
+                                        )
+                                      }
+                                    >
+                                      <Code2 className="h-3 w-3" />
+                                      Copy &lt;audio&gt;
+                                    </Button>
+                                  )}
+
+                                  <Button type="button" variant="ghost" size="sm" asChild>
+                                    <a
+                                      href={singleLinks.rawInlineUrl}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                    >
+                                      <ExternalLink className="h-3 w-3" />
+                                      Open raw
+                                    </a>
+                                  </Button>
+                                </>
+                              }
+                            />
+                          )}
+
+                          <LinkCopyCard
+                            label="Direct Background Download URL"
+                            hint="Triggers immediate download with no page redirect."
+                            value={singleLinks.rawDownloadUrl}
+                            actions={
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                onClick={() =>
+                                  void copySnippet(
+                                    'Download button HTML',
+                                    `<a href="${singleLinks.rawDownloadUrl}" download="${safeNameAttr}"><button type="button">Download</button></a>`,
+                                  )
+                                }
+                              >
+                                <Download className="h-3 w-3" />
+                                Copy Download HTML
+                              </Button>
+                            }
+                          />
+                        </>
+                      )}
+
+                      <LinkCopyCard
+                        label="Signed-In Fylune Drive Link"
+                        hint="Opens inside your personal signed-in Fylune workspace."
+                        value={singleLinks.appOpenUrl}
+                        actions={
+                          singleLinks.telegramLink ? (
+                            <Button type="button" variant="outline" size="sm" asChild>
+                              <a href={singleLinks.telegramLink} target="_blank" rel="noreferrer">
+                                <ExternalLink className="h-3 w-3" />
+                                Open in Telegram
+                              </a>
+                            </Button>
+                          ) : undefined
+                        }
+                      />
+
+                      {isImage &&
+                        singleItem.messageId &&
+                        singleItem.sizeBytes <= INLINE_DATA_URI_MAX_BYTES && (
+                          <div className="space-y-2.5 rounded-xl border border-border bg-background p-3.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-2">
+                                <Sparkles className="h-3.5 w-3.5 text-indigo-500" />
+                                <div>
+                                  <p className="text-[12.5px] font-medium text-foreground">
+                                    Zero-Server Image Embed
+                                  </p>
+                                  <p className="text-[11.5px] text-muted-foreground">
+                                    Inline <code className="font-mono">data:</code> URL with no
+                                    relay needed.
+                                  </p>
+                                </div>
+                              </div>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                disabled={generatingUri}
+                                onClick={() => void handleGenerateDataUri()}
+                              >
+                                {generatingUri ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                ) : (
+                                  <Link2 className="h-3.5 w-3.5" />
+                                )}
+                                {dataUri ? 'Refresh' : 'Create embed'}
+                              </Button>
+                            </div>
+
+                            {dataUri && (
+                              <LinkCopyCard
+                                label="Inline Image Data URL"
+                                value={dataUri}
+                                actions={
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={() =>
+                                      void copySnippet(
+                                        '<img> HTML code',
+                                        `<img src="${dataUri}" alt="${safeNameAttr}" />`,
+                                      )
+                                    }
+                                  >
+                                    <Code2 className="h-3 w-3" />
+                                    Copy &lt;img&gt;
+                                  </Button>
+                                }
+                              />
+                            )}
+                          </div>
+                        )}
+                    </>
+                  )}
+
+                  {/* Setup Instructions when CDN relay isn't active */}
+                  {!cdnReady && (
+                    <div className="rounded-xl border border-border bg-surface-subtle/50">
+                      <button
+                        type="button"
+                        onClick={() => setShowRelayHelp((prev) => !prev)}
+                        className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-[12px] font-medium text-foreground transition-colors hover:bg-accent/50 cursor-pointer"
+                      >
+                        <span>
+                          Enable Public Share Pages &amp; Direct CDN Streaming
+                        </span>
+                        <ChevronDown
+                          className={cn(
+                            'h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform duration-150',
+                            showRelayHelp && 'rotate-180',
+                          )}
+                        />
+                      </button>
+
+                      {showRelayHelp && (
+                        <div className="space-y-3 border-t border-border-subtle px-3.5 py-3 text-[12px] leading-relaxed text-muted-foreground">
+                          <ol className="list-decimal space-y-1.5 pl-4">
+                            <li>
+                              Create a Telegram bot with{' '}
+                              <strong className="text-foreground">@BotFather</strong> and copy its
+                              token.
+                            </li>
+                            <li>
+                              {isSavedMessages ? (
+                                <>
+                                  Switch storage from{' '}
+                                  <strong className="text-foreground">Saved Messages</strong> to a{' '}
+                                  <strong className="text-foreground">Channel or Group</strong> and
+                                  add the bot as Administrator (bots cannot access Saved Messages).
+                                </>
+                              ) : (
+                                <>
+                                  Add that bot as{' '}
+                                  <strong className="text-foreground">Administrator</strong> in{' '}
+                                  <strong className="text-foreground">{storageTarget?.title}</strong>.
+                                </>
+                              )}
+                            </li>
+                            <li>
+                              Set <code className="font-mono text-foreground">TELEGRAM_BOT_TOKEN</code>{' '}
+                              in Vercel or your self-hosted Docker / Node <code className="font-mono text-foreground">.env</code>,
+                              so visitors on <code className="font-mono text-foreground">/s/...</code>{' '}
+                              can preview and download files publicly.
+                            </li>
+                          </ol>
+
+                          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                            {isSavedMessages && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                onClick={() => {
+                                  closeDialog()
+                                  window.setTimeout(() => setTargetPickerOpen(true), 20)
+                                }}
+                              >
+                                Switch to Channel / Group
+                              </Button>
+                            )}
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={checkingHealth}
+                              onClick={() => void runHealthCheck()}
+                            >
+                              <RefreshCw
+                                className={cn('h-3 w-3', checkingHealth && 'animate-spin')}
+                              />
+                              Check CDN status
+                            </Button>
+                            {health && !health.configured && (
+                              <span className="text-[11px] text-muted-foreground">
+                                Relay not active on this host yet
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </>
               )}
             </div>
 
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => setHostItemId(null)}>
+              <Button type="button" variant="outline" onClick={closeDialog}>
                 Close
               </Button>
             </DialogFooter>

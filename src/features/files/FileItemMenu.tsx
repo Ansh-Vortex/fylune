@@ -97,10 +97,10 @@ export function FileItemMenu({ item, variant }: FileItemMenuProps) {
             Compress to .zip
           </Item>
 
-          {item.messageId && (
+          {(item.messageId || isFolder) && (
             <Item onSelect={() => deferModal(() => setHostItemId(item.id))}>
               <Share2 />
-              Share link
+              {isFolder ? 'Share folder link' : 'Share link'}
             </Item>
           )}
 

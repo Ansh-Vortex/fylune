@@ -119,7 +119,7 @@ export function FileWorkspace() {
   const setMoveItemIds = useWorkspaceStore((s) => s.setMoveItemIds)
   const setCompressItemIds = useWorkspaceStore((s) => s.setCompressItemIds)
   const setDeletePermanentIds = useWorkspaceStore((s) => s.setDeletePermanentIds)
-  const setHostItemId = useWorkspaceStore((s) => s.setHostItemId)
+  const setHostItemIds = useWorkspaceStore((s) => s.setHostItemIds)
   const copyToClipboard = useWorkspaceStore((s) => s.copyToClipboard)
   const pasteFromClipboard = useWorkspaceStore((s) => s.pasteFromClipboard)
   const createTextFile = useWorkspaceStore((s) => s.createTextFile)
@@ -893,19 +893,18 @@ export function FileWorkspace() {
                         Copy
                       </Button>
 
-                      {selectedItems.length === 1 && selectedItems[0]?.messageId && (
+                      {selectedItems.some((i) => Boolean(i.messageId) || i.category === 'folder') && (
                         <Button
                           type="button"
                           variant="ghost"
                           size="sm"
-                          onClick={() => {
-                            const id = selectedItems[0]?.id
-                            if (id) setHostItemId(id)
-                          }}
+                          onClick={() => setHostItemIds(selectedIds)}
                           className="text-primary hover:bg-primary/10 hover:text-primary"
                         >
                           <Share2 className="h-3.5 w-3.5" />
-                          Share link
+                          {selectedItems.length > 1 || selectedItems[0]?.category === 'folder'
+                            ? 'Share bundle'
+                            : 'Share link'}
                         </Button>
                       )}
 

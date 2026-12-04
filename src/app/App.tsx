@@ -7,6 +7,7 @@ import { Toaster } from '@/components/ui/toaster'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { LockScreen } from '@/features/lock/LockScreen'
 import { OnboardingView } from '@/features/onboarding/OnboardingView'
+import { extractShareTokenFromLocation } from '@/lib/files/share-bundle'
 import { useAuthStore } from '@/stores/useAuthStore'
 import { ErrorBoundary } from './ErrorBoundary'
 import { ThemeProvider } from './ThemeProvider'
@@ -14,6 +15,12 @@ import { ThemeProvider } from './ThemeProvider'
 const DashboardLayout = React.lazy(() =>
   import('@/features/dashboard/DashboardLayout').then((m) => ({
     default: m.DashboardLayout,
+  })),
+)
+
+const PublicShareView = React.lazy(() =>
+  import('@/features/hosting/PublicShareView').then((m) => ({
+    default: m.PublicShareView,
   })),
 )
 
@@ -69,12 +76,42 @@ function OfflineRecoveryScreen() {
 }
 
 function AppRouter() {
+  const [shareToken, setShareToken] = React.useState<string | null>(() =>
+    extractShareTokenFromLocation(),
+  )
   const phase = useAuthStore((s) => s.phase)
   const bootstrap = useAuthStore((s) => s.bootstrap)
 
   React.useEffect(() => {
+    const syncRoute = () => {
+      setShareToken(extractShareTokenFromLocation())
+    }
+    window.addEventListener('popstate', syncRoute)
+    window.addEventListener('hashchange', syncRoute)
+    return () => {
+      window.removeEventListener('popstate', syncRoute)
+      window.removeEventListener('hashchange', syncRoute)
+    }
+  }, [])
+
+  React.useEffect(() => {
+    if (shareToken) return
     void bootstrap().catch(() => undefined)
-  }, [bootstrap])
+  }, [bootstrap, shareToken])
+
+  if (shareToken) {
+    return (
+      <React.Suspense fallback={<BootstrappingScreen />}>
+        <PublicShareView
+          token={shareToken}
+          onExitToApp={() => {
+            window.history.pushState(null, '', '/')
+            setShareToken(null)
+          }}
+        />
+      </React.Suspense>
+    )
+  }
 
   return (
     <AnimatePresence mode="wait" initial={false}>
