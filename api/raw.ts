@@ -317,6 +317,161 @@ function getMaxRelayBytes(): number {
       : OFFICIAL_BOT_MAX_BYTES
 }
 
+interface NodeFsModule {
+  existsSync: (filePath: string) => boolean
+  statSync: (filePath: string) => { size: number; isFile: () => boolean }
+  readFileSync: (filePath: string, encoding: 'utf8') => string
+  createReadStream: (
+    filePath: string,
+    options?: { start?: number; end?: number },
+  ) => unknown
+}
+
+interface NodeStreamModule {
+  Readable: {
+    toWeb: (nodeStream: unknown) => ReadableStream<Uint8Array>
+  }
+}
+
+interface NodePathModule {
+  sep: string
+  isAbsolute: (filePath: string) => boolean
+  resolve: (...paths: string[]) => string
+}
+
+async function importNodeBuiltin<T>(specifier: string): Promise<T | null> {
+  try {
+    return (await import(/* @vite-ignore */ specifier)) as T
+  } catch {
+    return null
+  }
+}
+
+async function resolveLocalBotApiFile(
+  botApiBase: string,
+  filePath: string,
+): Promise<{ resolvedPath: string; fs: NodeFsModule } | null> {
+  if (botApiBase === DEFAULT_BOT_API_BASE) {
+    return null
+  }
+
+  const [fs, pathMod] = await Promise.all([
+    importNodeBuiltin<NodeFsModule>('node:fs'),
+    importNodeBuiltin<NodePathModule>('node:path'),
+  ])
+  if (!fs || !pathMod || !pathMod.isAbsolute(filePath)) return null
+
+  const rootDir = getEnv('TELEGRAM_BOT_API_LOCAL_DIR') || '/var/lib/telegram-bot-api'
+  const resolvedRoot = pathMod.resolve(rootDir)
+  const resolvedPath = pathMod.resolve(filePath)
+  const rootPrefix = resolvedRoot.endsWith(pathMod.sep) ? resolvedRoot : `${resolvedRoot}${pathMod.sep}`
+  if (resolvedPath !== resolvedRoot && !resolvedPath.startsWith(rootPrefix)) {
+    return null
+  }
+
+  if (!fs.existsSync(resolvedPath)) return null
+  const stats = fs.statSync(resolvedPath)
+  if (!stats.isFile()) return null
+  return { resolvedPath, fs }
+}
+
+function parseByteRange(
+  rangeHeader: string | null,
+  totalSize: number,
+): { kind: 'full' } | { kind: 'partial'; start: number; end: number } | { kind: 'invalid' } {
+  if (!rangeHeader) return { kind: 'full' }
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim())
+  if (!match) return { kind: 'invalid' }
+
+  const rawStart = match[1]
+  const rawEnd = match[2]
+  if (!rawStart && !rawEnd) return { kind: 'invalid' }
+
+  let start: number
+  let end: number
+  if (!rawStart) {
+    const suffixLength = Number(rawEnd)
+    if (!Number.isFinite(suffixLength) || suffixLength <= 0 || totalSize === 0) {
+      return { kind: 'invalid' }
+    }
+    start = Math.max(0, totalSize - suffixLength)
+    end = totalSize - 1
+  } else {
+    start = Number(rawStart)
+    end = rawEnd ? Number(rawEnd) : totalSize - 1
+    if (
+      !Number.isFinite(start) ||
+      !Number.isFinite(end) ||
+      start < 0 ||
+      start >= totalSize ||
+      end < start
+    ) {
+      return { kind: 'invalid' }
+    }
+    end = Math.min(end, totalSize - 1)
+  }
+
+  return { kind: 'partial', start, end }
+}
+
+async function tryServeLocalBotApiFile(
+  botApiBase: string,
+  filePath: string,
+  rangeHeader: string | null,
+  isHead: boolean,
+  headers: Headers,
+): Promise<Response | null> {
+  const local = await resolveLocalBotApiFile(botApiBase, filePath)
+  if (!local) return null
+
+  const { resolvedPath, fs } = local
+  const totalSize = fs.statSync(resolvedPath).size
+  const parsedRange = parseByteRange(rangeHeader, totalSize)
+
+  if (parsedRange.kind === 'invalid') {
+    return new Response(null, {
+      status: 416,
+      headers: corsHeaders({
+        'Content-Range': `bytes */${totalSize}`,
+        'Accept-Ranges': 'bytes',
+      }),
+    })
+  }
+
+  const isPartial = parsedRange.kind === 'partial'
+  const start = isPartial ? parsedRange.start : 0
+  const end = isPartial ? parsedRange.end : Math.max(0, totalSize - 1)
+  const chunkLength = totalSize === 0 ? 0 : end - start + 1
+
+  headers.set('Content-Length', String(chunkLength))
+  if (isPartial) {
+    headers.set('Content-Range', `bytes ${start}-${end}/${totalSize}`)
+  }
+
+  if (isHead) {
+    return new Response(null, {
+      status: isPartial ? 206 : 200,
+      headers,
+    })
+  }
+
+  if (totalSize === 0) {
+    return new Response(new Uint8Array(0), {
+      status: 200,
+      headers,
+    })
+  }
+
+  const streamMod = await importNodeBuiltin<NodeStreamModule>('node:stream')
+  if (!streamMod) return null
+
+  const bodyStream = streamMod.Readable.toWeb(fs.createReadStream(resolvedPath, { start, end }))
+  return new Response(bodyStream, {
+    status: isPartial ? 206 : 200,
+    headers,
+  })
+}
+
 interface RelayTelegramMediaParams {
   request: Request
   botApiBase: string
@@ -401,11 +556,20 @@ async function relayTelegramMedia(params: RelayTelegramMediaParams): Promise<Res
           { file_id: forwarded.result.document.file_id },
         )
         if (docInfo.ok && docInfo.result?.file_path) {
-          const docRes = await fetch(`${botApiBase}/file/bot${token}/${docInfo.result.file_path}`)
-          if (docRes.ok) {
-            const text = await docRes.text()
-            if (text.length <= 512 * 1024) {
-              rawJson = text.trim()
+          const localDoc = await resolveLocalBotApiFile(botApiBase, docInfo.result.file_path)
+          if (localDoc) {
+            const size = localDoc.fs.statSync(localDoc.resolvedPath).size
+            if (size <= 512 * 1024) {
+              rawJson = localDoc.fs.readFileSync(localDoc.resolvedPath, 'utf8').trim()
+            }
+          } else {
+            const remoteDocPath = docInfo.result.file_path.replace(/^\/+/, '')
+            const docRes = await fetch(`${botApiBase}/file/bot${token}/${remoteDocPath}`)
+            if (docRes.ok) {
+              const text = await docRes.text()
+              if (text.length <= 512 * 1024) {
+                rawJson = text.trim()
+              }
             }
           }
         }
@@ -492,8 +656,36 @@ async function relayTelegramMedia(params: RelayTelegramMediaParams): Promise<Res
       return jsonResponse(status, { ok: false, error: desc }, isHead)
     }
 
+    const fallbackExtName =
+      fileInfo.result.file_path.split('/').pop() || `file-${msgId}`
+    const fileName = requestedName || media.file_name || fallbackExtName
+    const contentType = inferMimeType(media.mime_type, fileName, fileInfo.result.file_path)
+    const asciiName = safeAsciiFilename(fileName)
+    // Scriptable content types (SVG, HTML, JS, XML) must never render inline on Fylune's origin
+    const allowInline = !forceDownload && isSafeInlineMime(contentType)
+    const dispositionType = allowInline ? 'inline' : 'attachment'
+
+    const headers = corsHeaders({
+      'Content-Type': contentType,
+      'Content-Disposition': `${dispositionType}; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
+      'Accept-Ranges': 'bytes',
+      'Cache-Control': cacheControl,
+    })
+
     const rangeHeader = request.headers.get('range')
-    const upstream = await fetch(`${botApiBase}/file/bot${token}/${fileInfo.result.file_path}`, {
+    const localResponse = await tryServeLocalBotApiFile(
+      botApiBase,
+      fileInfo.result.file_path,
+      rangeHeader,
+      isHead,
+      headers,
+    )
+    if (localResponse) {
+      return localResponse
+    }
+
+    const remoteFilePath = fileInfo.result.file_path.replace(/^\/+/, '')
+    const upstream = await fetch(`${botApiBase}/file/bot${token}/${remoteFilePath}`, {
       method: isHead ? 'HEAD' : 'GET',
       headers: rangeHeader ? { Range: rangeHeader } : undefined,
     })
@@ -516,22 +708,6 @@ async function relayTelegramMedia(params: RelayTelegramMediaParams): Promise<Res
         false,
       )
     }
-
-    const fallbackExtName =
-      fileInfo.result.file_path.split('/').pop() || `file-${msgId}`
-    const fileName = requestedName || media.file_name || fallbackExtName
-    const contentType = inferMimeType(media.mime_type, fileName, fileInfo.result.file_path)
-    const asciiName = safeAsciiFilename(fileName)
-    // Scriptable content types (SVG, HTML, JS, XML) must never render inline on Fylune's origin
-    const allowInline = !forceDownload && isSafeInlineMime(contentType)
-    const dispositionType = allowInline ? 'inline' : 'attachment'
-
-    const headers = corsHeaders({
-      'Content-Type': contentType,
-      'Content-Disposition': `${dispositionType}; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
-      'Accept-Ranges': 'bytes',
-      'Cache-Control': cacheControl,
-    })
 
     const contentLength = upstream.headers.get('content-length')
     if (contentLength) {

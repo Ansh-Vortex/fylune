@@ -457,3 +457,83 @@ test('REST Storage API mints scoped fylune_k1 keys, uploads to Telegram, enforce
   delete process.env.TELEGRAM_BOT_TOKEN
   delete process.env.TELEGRAM_DEFAULT_CHAT_ID
 })
+
+test('streams self-hosted --local Bot API files with 200/206 Range and blocks path traversal', async () => {
+  const os = await import('node:os')
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'fylune-local-bot-api-'))
+  const docDir = path.join(tmpRoot, 'bot123', 'documents')
+  fs.mkdirSync(docDir, { recursive: true })
+  const localFile = path.join(docDir, 'large-demo.bin')
+  const payload = Buffer.from('0123456789ABCDEF')
+  fs.writeFileSync(localFile, payload)
+
+  const prevFetch = globalThis.fetch
+  process.env.TELEGRAM_BOT_TOKEN = '123456:ABCDEF_ghijklm-1234567890'
+  process.env.TELEGRAM_BOT_API_URL = 'http://telegram-bot-api:8081'
+  process.env.TELEGRAM_BOT_API_LOCAL_DIR = tmpRoot
+  process.env.TELEGRAM_CACHE_CHAT_ID = '-100999'
+
+  let currentFilePath = localFile
+  let remoteHttpDownloads = 0
+
+  globalThis.fetch = async (url, init) => {
+    const s = String(url)
+    if (s.includes('/getFile')) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          result: { file_id: 'file_local', file_path: currentFilePath, file_size: payload.byteLength },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )
+    }
+    if (s.includes('/file/bot')) {
+      remoteHttpDownloads += 1
+      return new Response('Not found', { status: 404 })
+    }
+    return prevFetch(url, init)
+  }
+
+  try {
+    const fullRes = await mod.GET(
+      new Request('https://cdn.example.org/api/raw?chat_id=-100123&msg_id=88&name=large-demo.bin'),
+    )
+    assert.equal(fullRes.status, 200)
+    assert.equal(fullRes.headers.get('content-length'), String(payload.byteLength))
+    assert.deepEqual(Buffer.from(await fullRes.arrayBuffer()), payload)
+    assert.equal(remoteHttpDownloads, 0)
+
+    const rangeRes = await mod.GET(
+      new Request('https://cdn.example.org/api/raw?chat_id=-100123&msg_id=88&name=large-demo.bin', {
+        headers: { Range: 'bytes=4-9' },
+      }),
+    )
+    assert.equal(rangeRes.status, 206)
+    assert.equal(rangeRes.headers.get('content-range'), `bytes 4-9/${payload.byteLength}`)
+    assert.equal(await rangeRes.text(), '456789')
+
+    const headRes = await mod.HEAD(
+      new Request('https://cdn.example.org/api/raw?chat_id=-100123&msg_id=88&name=large-demo.bin', {
+        method: 'HEAD',
+      }),
+    )
+    assert.equal(headRes.status, 200)
+    assert.equal(headRes.headers.get('content-length'), String(payload.byteLength))
+    assert.equal(await headRes.text(), '')
+
+    // Path outside TELEGRAM_BOT_API_LOCAL_DIR must never be read locally
+    currentFilePath = path.join(os.tmpdir(), 'outside-secret.txt')
+    const traversalAttempt = await mod.GET(
+      new Request('https://cdn.example.org/api/raw?chat_id=-100123&msg_id=88&name=large-demo.bin'),
+    )
+    assert.equal(traversalAttempt.status, 502)
+    assert.equal(remoteHttpDownloads, 1)
+  } finally {
+    globalThis.fetch = prevFetch
+    delete process.env.TELEGRAM_BOT_TOKEN
+    delete process.env.TELEGRAM_BOT_API_URL
+    delete process.env.TELEGRAM_BOT_API_LOCAL_DIR
+    delete process.env.TELEGRAM_CACHE_CHAT_ID
+    fs.rmSync(tmpRoot, { recursive: true, force: true })
+  }
+})
