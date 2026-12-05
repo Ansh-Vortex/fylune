@@ -813,7 +813,7 @@ async function encodeSingleFileShareToken(params: {
   const inputBytes = new TextEncoder().encode(bundleJson)
 
   if (typeof CompressionStream === 'function') {
-    const cs = new CompressionStream('deflate')
+    const cs = new CompressionStream('deflate-raw')
     const writer = cs.writable.getWriter()
     await writer.write(inputBytes)
     await writer.close()

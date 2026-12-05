@@ -321,6 +321,11 @@ test('REST Storage API mints scoped fylune_k1 keys, uploads to Telegram, enforce
   assert.ok(upData.cdnUrl.startsWith('https://cdn.example.org/cdn/-100123/412/launch-clip.mp4?bt='))
   assert.ok(upData.downloadUrl.includes('download=1'))
   assert.ok(upData.shareUrl && upData.shareUrl.startsWith('https://cdn.example.org/s/'))
+  const fflate = await import('fflate')
+  const tok = upData.shareUrl.split('/s/')[1]
+  const decodedBundle = JSON.parse(new TextDecoder().decode(fflate.inflateSync(Buffer.from(tok, 'base64url'))))
+  assert.equal(decodedBundle.v, 1)
+  assert.equal(decodedBundle.f[0].id, 412)
   assert.equal(uploadCalls[0].caption, '#fylune_folder:fld-api\nCI clip')
 
   // Scoped user API key rejects uploading to a mismatched chat_id
