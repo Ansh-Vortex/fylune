@@ -105,10 +105,10 @@ export function formatTransferTabTitle(
         ? `${active.label.slice(0, 25)}…`
         : active.label
       : 'Transfer'
-    return `${glyph} ${agg.pct}% · ${shortLabel} — ${baseTitle}`
+    return `${glyph} ${agg.pct}% · ${shortLabel} - ${baseTitle}`
   }
 
-  return `${glyph} ${agg.pct}% (${agg.activeCount} transfers) — ${baseTitle}`
+  return `${glyph} ${agg.pct}% (${agg.activeCount} transfers) - ${baseTitle}`
 }
 
 interface TransferState {

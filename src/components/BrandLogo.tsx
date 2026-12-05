@@ -22,7 +22,7 @@ export function BrandLogo({
     <div className={cn('inline-flex items-center gap-2.5 select-none', className)}>
       <div
         className={cn(
-          'flex shrink-0 items-center justify-center border border-border bg-primary text-primary-foreground shadow-2xs',
+          'flex shrink-0 items-center justify-center border border-zinc-800/80 bg-[#18181b] text-[#fafafa] shadow-2xs dark:border-[#27272a] dark:bg-[#09090b] dark:text-[#fafafa]',
           boxSize,
         )}
       >

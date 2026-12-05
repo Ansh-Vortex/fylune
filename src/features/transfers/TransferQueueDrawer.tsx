@@ -20,7 +20,7 @@ import {
   useTransferStore,
 } from '@/stores/useTransferStore'
 
-const DEFAULT_DOCUMENT_TITLE = 'Fylune — Personal Cloud Storage'
+const DEFAULT_DOCUMENT_TITLE = 'Fylune - Personal Cloud Storage'
 
 export function TransferQueueDrawer() {
   const tasks = useTransferStore((s) => s.tasks)

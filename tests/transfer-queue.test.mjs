@@ -33,7 +33,7 @@ beforeEach(() => {
 })
 
 test('computes weighted aggregate progress and formats browser tab titles cleanly', () => {
-  const base = 'Fylune — Personal Cloud Storage'
+  const base = 'Fylune - Personal Cloud Storage'
 
   assert.equal(storeMod.formatTransferTabTitle([], base), base)
 
@@ -42,7 +42,7 @@ test('computes weighted aggregate progress and formats browser tab titles cleanl
   ]
   assert.equal(
     storeMod.formatTransferTabTitle(singleUpload, base),
-    `↑ 50% · quarterly-report.pdf — ${base}`,
+    `↑ 50% · quarterly-report.pdf - ${base}`,
   )
 
   const mixedTasks = [
@@ -56,7 +56,7 @@ test('computes weighted aggregate progress and formats browser tab titles cleanl
   assert.equal(agg.speedBps, 300)
   assert.equal(
     storeMod.formatTransferTabTitle(mixedTasks, base),
-    `↑↓ 38% (2 transfers) — ${base}`,
+    `↑↓ 38% (2 transfers) - ${base}`,
   )
 })
 
