@@ -6,7 +6,6 @@ import {
   FileQuestion,
   Loader2,
   Share2,
-  Sparkles,
   Star,
 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
@@ -30,7 +29,6 @@ import { cn, formatBytes } from '@/lib/utils'
 import { useWorkspaceStore } from '@/stores/useWorkspaceStore'
 import { ArchiveExplorer } from './ArchiveExplorer'
 import { AudioPlayer } from './AudioPlayer'
-import { FileAiDrawer } from './FileAiDrawer'
 import { ImageLightbox } from './ImageLightbox'
 import { PdfViewer } from './PdfViewer'
 import { TextCodeViewer } from './TextCodeViewer'
@@ -50,7 +48,6 @@ export function FileViewerModal() {
   const toggleStar = useWorkspaceStore((s) => s.toggleStar)
   const saveEditedTextFile = useWorkspaceStore((s) => s.saveEditedTextFile)
   const setHostItemId = useWorkspaceStore((s) => s.setHostItemId)
-  const [aiDrawerOpen, setAiDrawerOpen] = React.useState(false)
 
   const item = React.useMemo(
     () => items.find((i) => i.id === viewerItemId) ?? null,
@@ -273,7 +270,6 @@ export function FileViewerModal() {
       open={item !== null}
       onOpenChange={(open) => {
         if (!open) {
-          setAiDrawerOpen(false)
           setLoaded(null)
           openViewer(null)
         }
@@ -359,18 +355,6 @@ export function FileViewerModal() {
                     )}
                   />
                 </Button>
-                {item.messageId && (
-                  <Button
-                    type="button"
-                    variant={aiDrawerOpen ? 'default' : 'outline'}
-                    size="sm"
-                    data-testid="viewer-ask-ai-btn"
-                    onClick={() => setAiDrawerOpen((prev) => !prev)}
-                  >
-                    <Sparkles className="h-3.5 w-3.5" />
-                    Ask AI
-                  </Button>
-                )}
                 <Button
                   type="button"
                   variant="outline"
@@ -384,15 +368,6 @@ export function FileViewerModal() {
             )}
           </div>
         </DialogHeader>
-
-        {aiDrawerOpen && item && (
-          <FileAiDrawer
-            key={`ai-${item.id}`}
-            item={item}
-            bytes={isCurrentLoaded && loaded ? loaded.bytes : undefined}
-            onClose={() => setAiDrawerOpen(false)}
-          />
-        )}
 
         {renderContent()}
       </DialogContent>
