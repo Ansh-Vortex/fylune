@@ -167,7 +167,7 @@
 - **Archive Explorer & Compressor (`fflate`)**: Inspect `.zip` and `.gz` archives inline, preview entries, extract single items or whole archives into Telegram folders, and compress selections to `.zip`.
 - **File Integrity & Hosting**: Compute **SHA-256 checksums** in the Details inspector and generate Fylune deep links (`#open=`, `#dl=`), inline Data URIs (`<= 2 MB`), or `/cdn/*` direct URLs.
 - **Public Multi-File Share Pages (`/s/...` & `/s/p-...`, Zero Login for Recipients)**: Share **1 file, multiple selected files, or entire nested folders** as one clean transfer page displaying bundle title, file count, total size, inline previews, per-file downloads, scannable **QR Codes**, optional channel-backed **`/s/p-...` short links**, live bot channel admin checks, and **streamed ZIP downloads** (`Download All` / `Download Selected (.zip)`) without requiring visitors to sign into Telegram.
-- **Developer Storage REST API (`/api/v1/files`)**: Generate scoped `fylune_k1.` API keys directly inside **Settings → Developer Storage API** (or configure `FYLUNE_API_KEY` on self-hosted servers) to upload videos, images, or archives programmatically via `POST /api/v1/files` (`multipart/form-data` or raw binary, optional `folder_id` placement via `#fylune_folder:`), receive instant `/cdn/*` & `/s/...` URLs, and delete via `DELETE /api/v1/files/:messageId`. Uploaded files sync straight into your Fylune workspace automatically.
+- **Developer Storage REST API (`/api/v1/files` & `/api/v1/openapi.json`)**: Generate scoped `fylune_k1.` API keys directly inside **Settings → Developer Storage API** (or configure `FYLUNE_API_KEY` on self-hosted servers) for full CRUD over HTTP — `POST /api/v1/files` (`multipart/form-data` or raw binary, optional `folder_id` via `#fylune_folder:`), authenticated `GET`/`HEAD /api/v1/files/:msgId` (binary streaming with `Range 206` or `?meta=1` JSON metadata), `DELETE /api/v1/files/:msgId`, and a live OpenAPI 3.1 schema at `/api/v1/openapi.json` for Retrofit/OkHttp, desktop, and script clients.
 
 ### Built-In Viewers & Players
 - **Theater Video Player**: Seek bar, playback speed (`0.5x–2x`), volume, Picture-in-Picture, fullscreen, codec fallback notice, and media hotkeys.
@@ -255,8 +255,9 @@ Read the full state machine, transport lifecycle, and storage design in [docs/AR
 │   └── styles/globals.css                  # Tailwind v4 tokens & Geist variable typography
 ├── tests/
 │   ├── drive-index.test.mjs                # Unit tests for #fylune_index_v1 & share post parsers
-│   ├── raw.test.mjs                        # Unit tests for /api/raw (Range, CSP, sealing, short links)
-│   └── share-bundle.test.mjs               # Unit tests for multi-file bundles, cycles & v1/v2 codecs
+│   ├── raw.test.mjs                        # Unit tests for /api/raw, CRUD /api/v1/files, Range, OpenAPI
+│   ├── share-bundle.test.mjs               # Unit tests for multi-file bundles, cycles & v1/v2 codecs
+│   └── transfer-queue.test.mjs             # Unit tests for transfer retry & browser tab progress title
 ├── .env.example                            # Optional credential & relay template
 ├── CHANGELOG.md                            # Release history (Keep a Changelog)
 ├── CODE_OF_CONDUCT.md                      # Community standards & reporting guidelines
@@ -368,9 +369,9 @@ TELEGRAM_BOT_TOKEN=your_bot_token PORT=3000 pnpm start
 
 Put Nginx or Caddy with HTTPS in front of port `3000`. Fylune automatically serves `dist/`, routes `/s/...` public share bundles without requiring login, and streams `/cdn/...` directly through `api/raw.ts`.
 
-### Storage REST API Reference (`/api/v1/files`)
+### Storage REST API Reference (`/api/v1/files` & `/api/v1/openapi.json`)
 
-Mint a scoped `fylune_k1.` Bearer key in **Settings → Developer Storage API** (or configure `FYLUNE_API_KEY` + `TELEGRAM_BOT_TOKEN` + `TELEGRAM_DEFAULT_CHAT_ID` in your self-hosted `.env`).
+Mint a scoped `fylune_k1.` Bearer key in **Settings → Developer Storage API** (or configure `FYLUNE_API_KEY` + `TELEGRAM_BOT_TOKEN` + `TELEGRAM_DEFAULT_CHAT_ID` in your self-hosted `.env`). Full OpenAPI 3.1 schema is served live at `GET /api/v1/openapi.json`.
 
 ```bash
 # Upload a video/image/file directly into Fylune (optional folder_id places it inside that folder on sync)
@@ -378,6 +379,14 @@ curl -X POST "https://your-fylune-host/api/v1/files" \
   -H "Authorization: Bearer fylune_k1.<your_key>" \
   -F "file=@./demo.mp4" \
   -F "folder_id=fld-..."
+
+# Inspect metadata (?meta=1), check headers (HEAD), or download bytes (supports Range)
+curl "https://your-fylune-host/api/v1/files/412?meta=1" \
+  -H "Authorization: Bearer fylune_k1.<your_key>"
+
+curl -L "https://your-fylune-host/api/v1/files/412?download=1" \
+  -H "Authorization: Bearer fylune_k1.<your_key>" \
+  -o demo.mp4
 
 # Delete a previously uploaded message
 curl -X DELETE "https://your-fylune-host/api/v1/files/412" \

@@ -415,6 +415,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       kind: 'upload',
       label: fileName,
       bytesTotal: bytes.byteLength,
+      onRetry: () => get().uploadRawBytes(bytes, fileName, mimeType, parentId),
     })
 
     try {
@@ -556,6 +557,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       kind: 'download',
       label: item.name,
       bytesTotal: item.sizeBytes,
+      onRetry: () => get().downloadItem(item),
     })
 
     try {
@@ -616,6 +618,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       kind: 'archive',
       label: zipName,
       bytesTotal: totalBytes,
+      onRetry: () => get().downloadSelectionAsZip(selectedItems),
     })
 
     try {
@@ -686,6 +689,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       kind: 'archive',
       label: `Compressing ${cleanZipName}`,
       bytesTotal: totalBytes,
+      onRetry: () => get().compressItemsToZip(selectedItems, archiveName, level),
     })
 
     let archiveCompleted = false

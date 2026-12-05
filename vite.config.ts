@@ -55,7 +55,8 @@ function createCdnRelayPlugin(): Plugin {
           targetUrl = parsed
         } else if (
           parsed.pathname === '/api/v1/files' ||
-          parsed.pathname.startsWith('/api/v1/files/')
+          parsed.pathname.startsWith('/api/v1/files/') ||
+          parsed.pathname === '/api/v1/openapi.json'
         ) {
           targetUrl = parsed
           isUploadRoute = true

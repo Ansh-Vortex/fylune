@@ -307,6 +307,272 @@ export function OPTIONS(): Response {
   return new Response(null, { status: 204, headers: corsHeaders() })
 }
 
+function getMaxRelayBytes(): number {
+  const customBase = getEnv('TELEGRAM_BOT_API_URL').replace(/\/+$/, '')
+  const maxBytesEnv = Number(getEnv('TELEGRAM_HOSTING_MAX_BYTES'))
+  return Number.isFinite(maxBytesEnv) && maxBytesEnv > 0
+    ? maxBytesEnv
+    : customBase
+      ? SELF_HOSTED_BOT_MAX_BYTES
+      : OFFICIAL_BOT_MAX_BYTES
+}
+
+interface RelayTelegramMediaParams {
+  request: Request
+  botApiBase: string
+  token: string
+  targetCacheChat: string
+  chatId: string
+  msgId: number
+  isHead: boolean
+  requestedName?: string
+  isShareMeta?: boolean
+  forceDownload?: boolean
+  metaOnly?: boolean
+  cacheControl?: string
+  maxBytes: number
+}
+
+function parseFolderTagFromCaption(caption?: string): { folderId: string | null; cleanCaption: string | null } {
+  if (!caption) return { folderId: null, cleanCaption: null }
+  const match = caption.match(/(?:^|\n)#fylune_folder:([^\s\n]+)/)
+  if (!match) return { folderId: null, cleanCaption: caption.trim() || null }
+  const folderId = match[1]?.trim() || null
+  const cleanCaption = caption.replace(/(?:^|\n)#fylune_folder:[^\s\n]+/, '').trim() || null
+  return { folderId, cleanCaption }
+}
+
+async function relayTelegramMedia(params: RelayTelegramMediaParams): Promise<Response> {
+  const {
+    request,
+    botApiBase,
+    token,
+    targetCacheChat,
+    chatId,
+    msgId,
+    isHead,
+    requestedName = '',
+    isShareMeta = false,
+    forceDownload = false,
+    metaOnly = false,
+    cacheControl = 'public, max-age=31536000, immutable',
+    maxBytes,
+  } = params
+
+  let tempForwardMsgId: number | null = null
+
+  try {
+    const forwarded = await callTelegramBot<TgMessagePayload>(botApiBase, token, 'forwardMessage', {
+      chat_id: targetCacheChat,
+      from_chat_id: chatId,
+      message_id: msgId,
+      disable_notification: true,
+    })
+
+    if (!forwarded.ok || !forwarded.result) {
+      return jsonResponse(
+        forwarded.error_code === 400 ? 404 : 502,
+        {
+          ok: false,
+          error:
+            forwarded.description ||
+            'Bot could not read that message. Make sure your bot is an admin/member of the target channel/group.',
+        },
+        isHead,
+      )
+    }
+
+    tempForwardMsgId = forwarded.result.message_id
+
+    if (isShareMeta) {
+      const shareTag = '#fylune_share_v1'
+      let rawJson: string | null = null
+
+      if (forwarded.result.text?.startsWith(shareTag)) {
+        rawJson = forwarded.result.text.slice(shareTag.length).trim()
+      } else if (
+        forwarded.result.document &&
+        (forwarded.result.caption ?? '').startsWith(shareTag)
+      ) {
+        const docInfo = await callTelegramBot<{ file_path?: string }>(
+          botApiBase,
+          token,
+          'getFile',
+          { file_id: forwarded.result.document.file_id },
+        )
+        if (docInfo.ok && docInfo.result?.file_path) {
+          const docRes = await fetch(`${botApiBase}/file/bot${token}/${docInfo.result.file_path}`)
+          if (docRes.ok) {
+            const text = await docRes.text()
+            if (text.length <= 512 * 1024) {
+              rawJson = text.trim()
+            }
+          }
+        }
+      }
+
+      if (!rawJson) {
+        return jsonResponse(
+          404,
+          { ok: false, error: 'Shared bundle post not found or invalid format.' },
+          isHead,
+        )
+      }
+
+      try {
+        const bundle = JSON.parse(rawJson) as { v?: unknown; c?: unknown; f?: unknown }
+        if (!bundle || bundle.v !== 1 || typeof bundle.c !== 'string' || !Array.isArray(bundle.f)) {
+          return jsonResponse(
+            422,
+            { ok: false, error: 'Corrupted shared bundle manifest.' },
+            isHead,
+          )
+        }
+        return jsonResponse(200, { ok: true, bundle }, isHead)
+      } catch {
+        return jsonResponse(422, { ok: false, error: 'Malformed shared bundle JSON.' }, isHead)
+      }
+    }
+
+    const media = extractMediaFromMessage(forwarded.result)
+
+    if (!media) {
+      return jsonResponse(
+        404,
+        {
+          ok: false,
+          error: 'The referenced Telegram message does not contain downloadable media.',
+        },
+        isHead,
+      )
+    }
+
+    const resolvedName = requestedName || media.file_name || `file-${msgId}`
+    const metaContentType = inferMimeType(media.mime_type, resolvedName)
+
+    if (metaOnly) {
+      const { folderId, cleanCaption } = parseFolderTagFromCaption(forwarded.result.caption)
+      return jsonResponse(
+        200,
+        {
+          ok: true,
+          chatId,
+          messageId: msgId,
+          fileName: resolvedName,
+          mimeType: metaContentType,
+          size: typeof media.file_size === 'number' ? media.file_size : null,
+          ...(folderId ? { folderId } : {}),
+          ...(cleanCaption ? { caption: cleanCaption } : {}),
+        },
+        isHead,
+      )
+    }
+
+    if (typeof media.file_size === 'number' && media.file_size > maxBytes) {
+      return jsonResponse(
+        413,
+        {
+          ok: false,
+          error: `File exceeds the Bot API direct relay limit (${Math.round(maxBytes / (1024 * 1024))} MB). Configure TELEGRAM_BOT_API_URL with a self-hosted Bot API server for up to 2 GB.`,
+        },
+        isHead,
+      )
+    }
+
+    const fileInfo = await callTelegramBot<{ file_id: string; file_path?: string; file_size?: number }>(
+      botApiBase,
+      token,
+      'getFile',
+      { file_id: media.file_id },
+    )
+
+    if (!fileInfo.ok || !fileInfo.result?.file_path) {
+      const desc = fileInfo.description ?? 'Unable to resolve Telegram file path.'
+      const status = desc.toLowerCase().includes('too big') ? 413 : 502
+      return jsonResponse(status, { ok: false, error: desc }, isHead)
+    }
+
+    const rangeHeader = request.headers.get('range')
+    const upstream = await fetch(`${botApiBase}/file/bot${token}/${fileInfo.result.file_path}`, {
+      method: isHead ? 'HEAD' : 'GET',
+      headers: rangeHeader ? { Range: rangeHeader } : undefined,
+    })
+
+    if (!upstream.ok && upstream.status !== 206) {
+      return jsonResponse(
+        502,
+        {
+          ok: false,
+          error: `Upstream Telegram file server returned HTTP ${upstream.status}.`,
+        },
+        isHead,
+      )
+    }
+
+    if (!isHead && !upstream.body) {
+      return jsonResponse(
+        502,
+        { ok: false, error: 'Upstream Telegram response carried an empty body.' },
+        false,
+      )
+    }
+
+    const fallbackExtName =
+      fileInfo.result.file_path.split('/').pop() || `file-${msgId}`
+    const fileName = requestedName || media.file_name || fallbackExtName
+    const contentType = inferMimeType(media.mime_type, fileName, fileInfo.result.file_path)
+    const asciiName = safeAsciiFilename(fileName)
+    // Scriptable content types (SVG, HTML, JS, XML) must never render inline on Fylune's origin
+    const allowInline = !forceDownload && isSafeInlineMime(contentType)
+    const dispositionType = allowInline ? 'inline' : 'attachment'
+
+    const headers = corsHeaders({
+      'Content-Type': contentType,
+      'Content-Disposition': `${dispositionType}; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
+      'Accept-Ranges': 'bytes',
+      'Cache-Control': cacheControl,
+    })
+
+    const contentLength = upstream.headers.get('content-length')
+    if (contentLength) {
+      headers.set('Content-Length', contentLength)
+    }
+    const contentRange = upstream.headers.get('content-range')
+    if (contentRange) {
+      headers.set('Content-Range', contentRange)
+    }
+
+    if (isHead) {
+      await upstream.body?.cancel().catch(() => undefined)
+      return new Response(null, {
+        status: upstream.status === 206 ? 206 : 200,
+        headers,
+      })
+    }
+
+    return new Response(upstream.body, {
+      status: upstream.status === 206 ? 206 : 200,
+      headers,
+    })
+  } catch (err) {
+    return jsonResponse(
+      502,
+      {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unexpected CDN relay failure.',
+      },
+      isHead,
+    )
+  } finally {
+    if (tempForwardMsgId !== null) {
+      await callTelegramBot(botApiBase, token, 'deleteMessage', {
+        chat_id: targetCacheChat,
+        message_id: tempForwardMsgId,
+      }).catch(() => undefined)
+    }
+  }
+}
+
 async function handleMediaRequest(request: Request, isHead: boolean): Promise<Response> {
   let url: URL
   try {
@@ -315,19 +581,28 @@ async function handleMediaRequest(request: Request, isHead: boolean): Promise<Re
     return jsonResponse(400, { ok: false, error: 'Malformed request URL.' }, isHead)
   }
 
+  if (isApiOpenApiRoute(url)) {
+    const origin = getRequestPublicOrigin(request, url)
+    return new Response(isHead ? null : JSON.stringify(buildOpenApiSpec(origin), null, 2), {
+      status: 200,
+      headers: corsHeaders({
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'public, max-age=300',
+      }),
+    })
+  }
+
+  if (isApiFilesRoute(url)) {
+    return handleApiFileGetOrHead(request, url, isHead)
+  }
+
   const serverToken = getEnv('TELEGRAM_BOT_TOKEN')
   const cacheChatEnv = getEnv('TELEGRAM_CACHE_CHAT_ID')
   const allowedChatsEnv = getEnv('TELEGRAM_ALLOWED_CHAT_IDS')
   const sealSecretEnv = getEnv('TELEGRAM_SEAL_SECRET')
   const customBase = getEnv('TELEGRAM_BOT_API_URL').replace(/\/+$/, '')
   const botApiBase = customBase || DEFAULT_BOT_API_BASE
-  const maxBytesEnv = Number(getEnv('TELEGRAM_HOSTING_MAX_BYTES'))
-  const maxBytes =
-    Number.isFinite(maxBytesEnv) && maxBytesEnv > 0
-      ? maxBytesEnv
-      : customBase
-        ? SELF_HOSTED_BOT_MAX_BYTES
-        : OFFICIAL_BOT_MAX_BYTES
+  const maxBytes = getMaxRelayBytes()
 
   let token = serverToken
   let dynamicCacheChat = ''
@@ -450,197 +725,20 @@ async function handleMediaRequest(request: Request, isHead: boolean): Promise<Re
 
   const msgId = Number(msgIdRaw)
   const targetCacheChat = cacheChatEnv || dynamicCacheChat || chatId
-  let tempForwardMsgId: number | null = null
 
-  try {
-    const forwarded = await callTelegramBot<TgMessagePayload>(botApiBase, token, 'forwardMessage', {
-      chat_id: targetCacheChat,
-      from_chat_id: chatId,
-      message_id: msgId,
-      disable_notification: true,
-    })
-
-    if (!forwarded.ok || !forwarded.result) {
-      return jsonResponse(
-        forwarded.error_code === 400 ? 404 : 502,
-        {
-          ok: false,
-          error:
-            forwarded.description ||
-            'Bot could not read that message. Make sure your bot is an admin/member of the target channel/group.',
-        },
-        isHead,
-      )
-    }
-
-    tempForwardMsgId = forwarded.result.message_id
-
-    if (isShareMeta) {
-      const shareTag = '#fylune_share_v1'
-      let rawJson: string | null = null
-
-      if (forwarded.result.text?.startsWith(shareTag)) {
-        rawJson = forwarded.result.text.slice(shareTag.length).trim()
-      } else if (
-        forwarded.result.document &&
-        (forwarded.result.caption ?? '').startsWith(shareTag)
-      ) {
-        const docInfo = await callTelegramBot<{ file_path?: string }>(
-          botApiBase,
-          token,
-          'getFile',
-          { file_id: forwarded.result.document.file_id },
-        )
-        if (docInfo.ok && docInfo.result?.file_path) {
-          const docRes = await fetch(`${botApiBase}/file/bot${token}/${docInfo.result.file_path}`)
-          if (docRes.ok) {
-            const text = await docRes.text()
-            if (text.length <= 512 * 1024) {
-              rawJson = text.trim()
-            }
-          }
-        }
-      }
-
-      if (!rawJson) {
-        return jsonResponse(
-          404,
-          { ok: false, error: 'Shared bundle post not found or invalid format.' },
-          isHead,
-        )
-      }
-
-      try {
-        const bundle = JSON.parse(rawJson) as { v?: unknown; c?: unknown; f?: unknown }
-        if (!bundle || bundle.v !== 1 || typeof bundle.c !== 'string' || !Array.isArray(bundle.f)) {
-          return jsonResponse(
-            422,
-            { ok: false, error: 'Corrupted shared bundle manifest.' },
-            isHead,
-          )
-        }
-        return jsonResponse(200, { ok: true, bundle }, isHead)
-      } catch {
-        return jsonResponse(422, { ok: false, error: 'Malformed shared bundle JSON.' }, isHead)
-      }
-    }
-
-    const media = extractMediaFromMessage(forwarded.result)
-
-    if (!media) {
-      return jsonResponse(
-        404,
-        {
-          ok: false,
-          error: 'The referenced Telegram message does not contain downloadable media.',
-        },
-        isHead,
-      )
-    }
-
-    if (typeof media.file_size === 'number' && media.file_size > maxBytes) {
-      return jsonResponse(
-        413,
-        {
-          ok: false,
-          error: `File exceeds the Bot API direct relay limit (${Math.round(maxBytes / (1024 * 1024))} MB). Configure TELEGRAM_BOT_API_URL with a self-hosted Bot API server for up to 2 GB.`,
-        },
-        isHead,
-      )
-    }
-
-    const fileInfo = await callTelegramBot<{ file_id: string; file_path?: string; file_size?: number }>(
-      botApiBase,
-      token,
-      'getFile',
-      { file_id: media.file_id },
-    )
-
-    if (!fileInfo.ok || !fileInfo.result?.file_path) {
-      const desc = fileInfo.description ?? 'Unable to resolve Telegram file path.'
-      const status = desc.toLowerCase().includes('too big') ? 413 : 502
-      return jsonResponse(status, { ok: false, error: desc }, isHead)
-    }
-
-    const rangeHeader = request.headers.get('range')
-    const upstream = await fetch(`${botApiBase}/file/bot${token}/${fileInfo.result.file_path}`, {
-      method: isHead ? 'HEAD' : 'GET',
-      headers: rangeHeader ? { Range: rangeHeader } : undefined,
-    })
-
-    if (!upstream.ok && upstream.status !== 206) {
-      return jsonResponse(
-        502,
-        {
-          ok: false,
-          error: `Upstream Telegram file server returned HTTP ${upstream.status}.`,
-        },
-        isHead,
-      )
-    }
-
-    if (!isHead && !upstream.body) {
-      return jsonResponse(
-        502,
-        { ok: false, error: 'Upstream Telegram response carried an empty body.' },
-        false,
-      )
-    }
-
-    const fallbackExtName =
-      fileInfo.result.file_path.split('/').pop() || `file-${msgId}`
-    const fileName = requestedName || media.file_name || fallbackExtName
-    const contentType = inferMimeType(media.mime_type, fileName, fileInfo.result.file_path)
-    const asciiName = safeAsciiFilename(fileName)
-    // Scriptable content types (SVG, HTML, JS, XML) must never render inline on Fylune's origin
-    const allowInline = !forceDownload && isSafeInlineMime(contentType)
-    const dispositionType = allowInline ? 'inline' : 'attachment'
-
-    const headers = corsHeaders({
-      'Content-Type': contentType,
-      'Content-Disposition': `${dispositionType}; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
-      'Accept-Ranges': 'bytes',
-      'Cache-Control': 'public, max-age=31536000, immutable',
-    })
-
-    const contentLength = upstream.headers.get('content-length')
-    if (contentLength) {
-      headers.set('Content-Length', contentLength)
-    }
-    const contentRange = upstream.headers.get('content-range')
-    if (contentRange) {
-      headers.set('Content-Range', contentRange)
-    }
-
-    if (isHead) {
-      await upstream.body?.cancel().catch(() => undefined)
-      return new Response(null, {
-        status: upstream.status === 206 ? 206 : 200,
-        headers,
-      })
-    }
-
-    return new Response(upstream.body, {
-      status: upstream.status === 206 ? 206 : 200,
-      headers,
-    })
-  } catch (err) {
-    return jsonResponse(
-      502,
-      {
-        ok: false,
-        error: err instanceof Error ? err.message : 'Unexpected CDN relay failure.',
-      },
-      isHead,
-    )
-  } finally {
-    if (tempForwardMsgId !== null) {
-      await callTelegramBot(botApiBase, token, 'deleteMessage', {
-        chat_id: targetCacheChat,
-        message_id: tempForwardMsgId,
-      }).catch(() => undefined)
-    }
-  }
+  return relayTelegramMedia({
+    request,
+    botApiBase,
+    token,
+    targetCacheChat,
+    chatId,
+    msgId,
+    isHead,
+    requestedName,
+    isShareMeta,
+    forceDownload,
+    maxBytes,
+  })
 }
 
 export async function GET(request: Request): Promise<Response> {
@@ -657,6 +755,246 @@ function isApiFilesRoute(url: URL): boolean {
     url.pathname.startsWith('/api/v1/files/') ||
     url.searchParams.get('v1') === 'files'
   )
+}
+
+function isApiOpenApiRoute(url: URL): boolean {
+  return (
+    url.pathname === '/api/v1/openapi.json' ||
+    url.searchParams.get('v1') === 'openapi'
+  )
+}
+
+function extractMsgIdFromFilesUrl(url: URL): string {
+  const pathPart = url.pathname.startsWith('/api/v1/files/')
+    ? url.pathname.slice('/api/v1/files/'.length).split('/').filter(Boolean)[0] ?? ''
+    : ''
+  return (pathPart || url.searchParams.get('msg_id')?.trim()) ?? ''
+}
+
+function buildOpenApiSpec(origin: string): Record<string, unknown> {
+  return {
+    openapi: '3.1.0',
+    info: {
+      title: 'Fylune Storage REST API',
+      version: '1.0.0',
+      description:
+        'Open-source REST API for uploading, inspecting, downloading (with HTTP 206 Range support), and deleting files backed by your Telegram channel or group.',
+    },
+    servers: [{ url: origin }],
+    security: [{ bearerAuth: [] }, { apiKeyHeader: [] }],
+    components: {
+      securitySchemes: {
+        bearerAuth: {
+          type: 'http',
+          scheme: 'bearer',
+          description: 'Account-scoped fylune_k1.* key from Settings or static FYLUNE_API_KEY.',
+        },
+        apiKeyHeader: {
+          type: 'apiKey',
+          in: 'header',
+          name: 'X-Fylune-Api-Key',
+          description: 'Alternative header for fylune_k1.* key or FYLUNE_API_KEY.',
+        },
+      },
+      schemas: {
+        UploadResponse: {
+          type: 'object',
+          required: ['ok', 'messageId', 'chatId', 'fileName', 'mimeType', 'size', 'cdnUrl', 'downloadUrl', 'apiUrl'],
+          properties: {
+            ok: { type: 'boolean', const: true },
+            messageId: { type: 'integer' },
+            chatId: { type: 'string' },
+            fileName: { type: 'string' },
+            mimeType: { type: 'string' },
+            size: { type: 'integer' },
+            folderId: { type: 'string' },
+            apiUrl: { type: 'string', format: 'uri' },
+            cdnUrl: { type: 'string', format: 'uri' },
+            downloadUrl: { type: 'string', format: 'uri' },
+            shareUrl: { type: 'string', format: 'uri' },
+          },
+        },
+        FileMetadataResponse: {
+          type: 'object',
+          required: ['ok', 'chatId', 'messageId', 'fileName', 'mimeType', 'size'],
+          properties: {
+            ok: { type: 'boolean', const: true },
+            chatId: { type: 'string' },
+            messageId: { type: 'integer' },
+            fileName: { type: 'string' },
+            mimeType: { type: 'string' },
+            size: { type: ['integer', 'null'] },
+            folderId: { type: 'string' },
+            caption: { type: 'string' },
+          },
+        },
+        DeleteResponse: {
+          type: 'object',
+          required: ['ok', 'chatId', 'messageId'],
+          properties: {
+            ok: { type: 'boolean', const: true },
+            chatId: { type: 'string' },
+            messageId: { type: 'integer' },
+          },
+        },
+        ErrorResponse: {
+          type: 'object',
+          required: ['ok', 'error'],
+          properties: {
+            ok: { type: 'boolean', const: false },
+            error: { type: 'string' },
+          },
+        },
+      },
+    },
+    paths: {
+      '/api/v1/openapi.json': {
+        get: {
+          operationId: 'getOpenApiSchema',
+          summary: 'Fetch this OpenAPI 3.1 schema document',
+          security: [],
+          responses: {
+            '200': {
+              description: 'OpenAPI JSON schema',
+              content: { 'application/json': { schema: { type: 'object' } } },
+            },
+          },
+        },
+      },
+      '/api/v1/files': {
+        post: {
+          operationId: 'uploadFile',
+          summary: 'Upload a file into Telegram storage',
+          parameters: [
+            { name: 'name', in: 'query', schema: { type: 'string' }, description: 'Filename for raw binary uploads' },
+            { name: 'chat_id', in: 'query', schema: { type: 'string' }, description: 'Target chat ID (required for server keys without default)' },
+            { name: 'folder_id', in: 'query', schema: { type: 'string' }, description: 'Optional Fylune folder ID' },
+          ],
+          requestBody: {
+            required: true,
+            content: {
+              'multipart/form-data': {
+                schema: {
+                  type: 'object',
+                  required: ['file'],
+                  properties: {
+                    file: { type: 'string', format: 'binary' },
+                    folder_id: { type: 'string' },
+                    caption: { type: 'string' },
+                    chat_id: { type: 'string' },
+                  },
+                },
+              },
+              'application/octet-stream': {
+                schema: { type: 'string', format: 'binary' },
+              },
+            },
+          },
+          responses: {
+            '201': {
+              description: 'Uploaded file details and URLs',
+              content: { 'application/json': { schema: { $ref: '#/components/schemas/UploadResponse' } } },
+            },
+            '400': { description: 'Validation error', content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } } },
+            '401': { description: 'Missing or invalid API key', content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } } },
+            '403': { description: 'Chat scope mismatch', content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } } },
+          },
+        },
+      },
+      '/api/v1/files/{msgId}': {
+        parameters: [
+          { name: 'msgId', in: 'path', required: true, schema: { type: 'integer' }, description: 'Telegram message ID' },
+          { name: 'chat_id', in: 'query', schema: { type: 'string' }, description: 'Optional chat ID override' },
+        ],
+        get: {
+          operationId: 'downloadOrInspectFile',
+          summary: 'Download file bytes (with Range support) or inspect JSON metadata (?meta=1)',
+          parameters: [
+            { name: 'meta', in: 'query', schema: { type: 'string', enum: ['1'] }, description: 'Set meta=1 to return JSON file metadata without downloading bytes' },
+            { name: 'download', in: 'query', schema: { type: 'string', enum: ['1'] }, description: 'Force Content-Disposition: attachment' },
+            { name: 'name', in: 'query', schema: { type: 'string' }, description: 'Override downloaded filename' },
+            { name: 'Range', in: 'header', schema: { type: 'string' }, description: 'Optional HTTP byte range (e.g. bytes=0-1023)' },
+          ],
+          responses: {
+            '200': {
+              description: 'File stream or JSON metadata when meta=1',
+              content: {
+                'application/octet-stream': { schema: { type: 'string', format: 'binary' } },
+                'application/json': { schema: { $ref: '#/components/schemas/FileMetadataResponse' } },
+              },
+            },
+            '206': { description: 'Partial content range response' },
+            '401': { description: 'Missing or invalid API key', content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } } },
+            '404': { description: 'Message or media not found', content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } } },
+          },
+        },
+        head: {
+          operationId: 'headFile',
+          summary: 'Inspect Content-Length, Content-Type, Accept-Ranges, and Content-Disposition',
+          responses: {
+            '200': { description: 'File headers' },
+            '206': { description: 'Range headers' },
+            '401': { description: 'Missing or invalid API key' },
+            '404': { description: 'Message not found' },
+          },
+        },
+        delete: {
+          operationId: 'deleteFile',
+          summary: 'Permanently delete the Telegram message backing this file',
+          responses: {
+            '200': { description: 'Deleted', content: { 'application/json': { schema: { $ref: '#/components/schemas/DeleteResponse' } } } },
+            '401': { description: 'Missing or invalid API key', content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } } },
+            '404': { description: 'Message not found', content: { 'application/json': { schema: { $ref: '#/components/schemas/ErrorResponse' } } } },
+          },
+        },
+      },
+    },
+  }
+}
+
+async function handleApiFileGetOrHead(
+  request: Request,
+  url: URL,
+  isHead: boolean,
+): Promise<Response> {
+  const msgIdRaw = extractMsgIdFromFilesUrl(url)
+  if (!/^\d+$/.test(msgIdRaw)) {
+    return jsonResponse(
+      400,
+      {
+        ok: false,
+        error: 'Provide a numeric message ID (/api/v1/files/:msgId) or use GET /api/v1/openapi.json.',
+      },
+      isHead,
+    )
+  }
+
+  const queryChatId = url.searchParams.get('chat_id')?.trim() ?? ''
+  const auth = await resolveStorageApiAuth(request, queryChatId || undefined)
+  if ('response' in auth) {
+    return isHead ? new Response(null, { status: auth.response.status, headers: auth.response.headers }) : auth.response
+  }
+
+  const cacheChatEnv = getEnv('TELEGRAM_CACHE_CHAT_ID')
+  const requestedName = url.searchParams.get('name')?.trim() ?? ''
+  const forceDownload =
+    url.searchParams.get('download') === '1' || url.searchParams.get('dl') === '1'
+  const metaOnly = !isHead && url.searchParams.get('meta') === '1'
+
+  return relayTelegramMedia({
+    request,
+    botApiBase: auth.botApiBase,
+    token: auth.botToken,
+    targetCacheChat: cacheChatEnv || auth.chatId,
+    chatId: auth.chatId,
+    msgId: Number(msgIdRaw),
+    isHead,
+    requestedName,
+    forceDownload,
+    metaOnly,
+    cacheControl: 'private, no-store',
+    maxBytes: getMaxRelayBytes(),
+  })
 }
 
 function constantTimeMatch(a: string, b: string): boolean {
@@ -987,6 +1325,7 @@ async function handleApiFilesUpload(request: Request, url: URL): Promise<Respons
     mimeType: finalMime,
     size: finalSize,
     ...(folderId ? { folderId } : {}),
+    apiUrl: `${origin}/api/v1/files/${msgId}`,
     cdnUrl,
     downloadUrl,
     ...(shareUrl ? { shareUrl } : {}),
@@ -1005,10 +1344,7 @@ export async function DELETE(request: Request): Promise<Response> {
     return jsonResponse(404, { ok: false, error: 'DELETE is only supported on /api/v1/files.' })
   }
 
-  const pathPart = url.pathname.startsWith('/api/v1/files/')
-    ? url.pathname.slice('/api/v1/files/'.length).split('/').filter(Boolean)[0] ?? ''
-    : ''
-  const msgIdRaw = (pathPart || url.searchParams.get('msg_id')?.trim()) ?? ''
+  const msgIdRaw = extractMsgIdFromFilesUrl(url)
   if (!/^\d+$/.test(msgIdRaw)) {
     return jsonResponse(400, { ok: false, error: 'Provide a numeric message ID (/api/v1/files/:msgId).' })
   }

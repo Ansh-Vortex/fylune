@@ -376,21 +376,22 @@ export function SettingsView() {
 
   const apiBaseOrigin = normalizeHostingOrigin(hostingRelayUrl) || 'https://your-fylune-host'
   const apiEndpoint = `${apiBaseOrigin}/api/v1/files`
+  const openApiUrl = `${apiBaseOrigin}/api/v1/openapi.json`
   const displayKey = apiKeyValue || 'fylune_k1.<generate_key_above>'
   const apiCodeSnippet = React.useMemo(() => {
     const folderArgCurl =
       apiTargetFolderId !== 'root' ? ` \\\n  -F "folder_id=${apiTargetFolderId}"` : ''
     if (apiSnippetLang === 'curl') {
-      return `curl -X POST "${apiEndpoint}" \\\n  -H "Authorization: Bearer ${displayKey}" \\\n  -F "file=@./video.mp4"${folderArgCurl}`
+      return `# Upload a file\ncurl -X POST "${apiEndpoint}" \\\n  -H "Authorization: Bearer ${displayKey}" \\\n  -F "file=@./video.mp4"${folderArgCurl}\n\n# Download or inspect metadata (?meta=1)\ncurl -L "${apiEndpoint}/412?download=1" -H "Authorization: Bearer ${displayKey}" -o video.mp4`
     }
     if (apiSnippetLang === 'js') {
       const folderLine =
         apiTargetFolderId !== 'root' ? `\nform.append('folder_id', '${apiTargetFolderId}');` : ''
-      return `const form = new FormData();\nform.append('file', fileInput.files[0]);${folderLine}\n\nconst res = await fetch('${apiEndpoint}', {\n  method: 'POST',\n  headers: { Authorization: 'Bearer ${displayKey}' },\n  body: form,\n});\nconst data = await res.json(); // { cdnUrl, shareUrl, messageId }`
+      return `const form = new FormData();\nform.append('file', fileInput.files[0]);${folderLine}\n\nconst up = await fetch('${apiEndpoint}', {\n  method: 'POST',\n  headers: { Authorization: 'Bearer ${displayKey}' },\n  body: form,\n});\nconst { messageId, apiUrl, cdnUrl, shareUrl } = await up.json();\n\n// Authenticated download or ?meta=1 inspection\nconst fileRes = await fetch(apiUrl, { headers: { Authorization: 'Bearer ${displayKey}' } });`
     }
     const folderPy =
       apiTargetFolderId !== 'root' ? `, data={"folder_id": "${apiTargetFolderId}"}` : ''
-    return `import requests\n\nres = requests.post(\n    "${apiEndpoint}",\n    headers={"Authorization": "Bearer ${displayKey}"},\n    files={"file": open("video.mp4", "rb")}${folderPy},\n)\nprint(res.json())  # {"ok": True, "cdnUrl": ..., "shareUrl": ...}`
+    return `import requests\nheaders = {"Authorization": "Bearer ${displayKey}"}\n\nres = requests.post("${apiEndpoint}", headers=headers, files={"file": open("video.mp4", "rb")}${folderPy}).json()\nmeta = requests.get(f"${apiEndpoint}/{res['messageId']}?meta=1", headers=headers).json()\nraw = requests.get(f"${apiEndpoint}/{res['messageId']}", headers=headers).content`
   }, [apiEndpoint, apiSnippetLang, apiTargetFolderId, displayKey])
 
   const handleRemovePasscode = async (e: React.FormEvent) => {
@@ -903,6 +904,27 @@ export function SettingsView() {
                 <pre className="overflow-x-auto rounded-md border border-border-subtle bg-background p-2.5 font-mono text-[11.5px] leading-relaxed text-foreground">
                   {apiCodeSnippet}
                 </pre>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11.5px] text-muted-foreground">
+                  <span>
+                    Full OpenAPI 3.1 schema:{' '}
+                    <code className="font-mono text-foreground">/api/v1/openapi.json</code> (CRUD:
+                    POST, GET/HEAD/:msgId, ?meta=1, DELETE)
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      void navigator.clipboard.writeText(openApiUrl)
+                      toast.success('Copied OpenAPI schema URL')
+                    }}
+                    className="h-6 px-2 text-[11px]"
+                  >
+                    <Copy className="h-3 w-3" />
+                    Copy OpenAPI URL
+                  </Button>
+                </div>
               </div>
             </div>
           </div>

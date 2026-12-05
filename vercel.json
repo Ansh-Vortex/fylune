@@ -6,6 +6,10 @@
   "outputDirectory": "dist",
   "rewrites": [
     {
+      "source": "/api/v1/openapi.json",
+      "destination": "/api/raw?v1=openapi"
+    },
+    {
       "source": "/api/v1/files",
       "destination": "/api/raw?v1=files"
     },

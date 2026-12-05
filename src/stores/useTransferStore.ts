@@ -7,7 +7,7 @@ const AUTO_CLEAR_DONE_MS = 12000
 const AUTO_CLEAR_CANCELLED_MS = 5000
 const AUTO_CLEAR_ERROR_MS = 14000
 
-const autoClearTimers = new Map<string, number>()
+const autoClearTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
 export interface TransferTask {
   id: string
@@ -20,6 +20,95 @@ export interface TransferTask {
   error?: string
   startedAt: number
   abortController: AbortController
+  onRetry?: () => Promise<unknown> | void
+}
+
+export interface AggregateTransferProgress {
+  activeCount: number
+  failedCount: number
+  bytesDone: number
+  bytesTotal: number
+  pct: number
+  speedBps: number
+  dominantKind: TransferKind | 'mixed' | null
+}
+
+export function computeAggregateTransferProgress(
+  tasks: ReadonlyArray<Pick<TransferTask, 'kind' | 'status' | 'bytesDone' | 'bytesTotal' | 'speedBps'>>,
+): AggregateTransferProgress {
+  let activeCount = 0
+  let failedCount = 0
+  let bytesDone = 0
+  let bytesTotal = 0
+  let speedBps = 0
+  const kinds = new Set<TransferKind>()
+
+  for (const task of tasks) {
+    if (task.status === 'error' || task.status === 'cancelled') {
+      failedCount += 1
+      continue
+    }
+    if (task.status !== 'active' && task.status !== 'queued') continue
+
+    activeCount += 1
+    kinds.add(task.kind)
+    const safeTotal = Math.max(0, task.bytesTotal)
+    const safeDone = safeTotal > 0 ? Math.min(safeTotal, Math.max(0, task.bytesDone)) : Math.max(0, task.bytesDone)
+    bytesDone += safeDone
+    bytesTotal += safeTotal
+    speedBps += Math.max(0, task.speedBps)
+  }
+
+  const pct =
+    activeCount > 0 && bytesTotal > 0
+      ? Math.min(100, Math.round((bytesDone / bytesTotal) * 100))
+      : 0
+
+  let dominantKind: TransferKind | 'mixed' | null = null
+  if (kinds.size === 1) {
+    dominantKind = kinds.values().next().value ?? null
+  } else if (kinds.size > 1) {
+    dominantKind = 'mixed'
+  }
+
+  return {
+    activeCount,
+    failedCount,
+    bytesDone,
+    bytesTotal,
+    pct,
+    speedBps,
+    dominantKind,
+  }
+}
+
+export function formatTransferTabTitle(
+  tasks: ReadonlyArray<Pick<TransferTask, 'kind' | 'label' | 'status' | 'bytesDone' | 'bytesTotal' | 'speedBps'>>,
+  baseTitle: string,
+): string {
+  const agg = computeAggregateTransferProgress(tasks)
+  if (agg.activeCount === 0) return baseTitle
+
+  const glyph =
+    agg.dominantKind === 'upload'
+      ? '↑'
+      : agg.dominantKind === 'download'
+        ? '↓'
+        : agg.dominantKind === 'archive'
+          ? '⟳'
+          : '↑↓'
+
+  if (agg.activeCount === 1) {
+    const active = tasks.find((t) => t.status === 'active' || t.status === 'queued')
+    const shortLabel = active
+      ? active.label.length > 28
+        ? `${active.label.slice(0, 25)}…`
+        : active.label
+      : 'Transfer'
+    return `${glyph} ${agg.pct}% · ${shortLabel} — ${baseTitle}`
+  }
+
+  return `${glyph} ${agg.pct}% (${agg.activeCount} transfers) — ${baseTitle}`
 }
 
 interface TransferState {
@@ -31,11 +120,14 @@ interface TransferState {
     kind: TransferKind
     label: string
     bytesTotal: number
+    onRetry?: () => Promise<unknown> | void
   }) => { id: string; signal: AbortSignal }
   updateProgress: (id: string, bytesDone: number, bytesTotal?: number) => void
   completeTask: (id: string) => void
   failTask: (id: string, error: string) => void
   cancelTask: (id: string) => void
+  retryTask: (id: string) => void
+  retryAllFailed: () => void
   removeTask: (id: string) => void
   clearCompleted: () => void
 }
@@ -45,7 +137,7 @@ let taskSeq = 1
 function clearTimer(id: string): void {
   const timer = autoClearTimers.get(id)
   if (timer !== undefined) {
-    window.clearTimeout(timer)
+    globalThis.clearTimeout(timer)
     autoClearTimers.delete(id)
   }
 }
@@ -53,7 +145,7 @@ function clearTimer(id: string): void {
 export const useTransferStore = create<TransferState>((set, get) => {
   const scheduleAutoRemove = (id: string, delayMs: number) => {
     clearTimer(id)
-    const timer = window.setTimeout(() => {
+    const timer = globalThis.setTimeout(() => {
       autoClearTimers.delete(id)
       get().removeTask(id)
     }, delayMs)
@@ -66,7 +158,7 @@ export const useTransferStore = create<TransferState>((set, get) => {
 
     setDrawerOpen: (drawerOpen) => set({ drawerOpen }),
 
-    addTask: ({ kind, label, bytesTotal }) => {
+    addTask: ({ kind, label, bytesTotal, onRetry }) => {
       const id = `xfer-${Date.now()}-${taskSeq++}`
       const controller = new AbortController()
       const task: TransferTask = {
@@ -79,6 +171,7 @@ export const useTransferStore = create<TransferState>((set, get) => {
         status: 'active',
         startedAt: Date.now(),
         abortController: controller,
+        onRetry,
       }
       set((state) => {
         const nextTasks = [task, ...state.tasks]
@@ -136,10 +229,12 @@ export const useTransferStore = create<TransferState>((set, get) => {
 
     failTask: (id, error) => {
       let wasAborted = false
+      let hasRetry = false
       set((state) => ({
         tasks: state.tasks.map((task) => {
           if (task.id !== id) return task
           wasAborted = task.abortController.signal.aborted
+          hasRetry = Boolean(task.onRetry)
           return {
             ...task,
             status: wasAborted ? 'cancelled' : 'error',
@@ -148,7 +243,10 @@ export const useTransferStore = create<TransferState>((set, get) => {
           }
         }),
       }))
-      scheduleAutoRemove(id, wasAborted ? AUTO_CLEAR_CANCELLED_MS : AUTO_CLEAR_ERROR_MS)
+      // Keep retryable failures visible until the user clicks Retry, Dismiss, or Clear
+      if (!hasRetry) {
+        scheduleAutoRemove(id, wasAborted ? AUTO_CLEAR_CANCELLED_MS : AUTO_CLEAR_ERROR_MS)
+      }
     },
 
     cancelTask: (id) => {
@@ -159,7 +257,26 @@ export const useTransferStore = create<TransferState>((set, get) => {
           task.id === id ? { ...task, status: 'cancelled', speedBps: 0 } : task,
         ),
       }))
-      scheduleAutoRemove(id, AUTO_CLEAR_CANCELLED_MS)
+      if (!target?.onRetry) {
+        scheduleAutoRemove(id, AUTO_CLEAR_CANCELLED_MS)
+      }
+    },
+
+    retryTask: (id) => {
+      const target = get().tasks.find((t) => t.id === id)
+      if (!target?.onRetry) return
+      const retryFn = target.onRetry
+      get().removeTask(id)
+      void Promise.resolve(retryFn()).catch(() => undefined)
+    },
+
+    retryAllFailed: () => {
+      const retryables = get().tasks.filter(
+        (t) => (t.status === 'error' || t.status === 'cancelled') && Boolean(t.onRetry),
+      )
+      for (const task of retryables) {
+        get().retryTask(task.id)
+      }
     },
 
     removeTask: (id) => {

@@ -357,6 +357,90 @@ test('REST Storage API mints scoped fylune_k1 keys, uploads to Telegram, enforce
   const rawJson = await rawUp.json()
   assert.equal(rawJson.chatId, '-100555')
   assert.equal(rawJson.cdnUrl, 'https://srv.example.org/cdn/-100555/412/avatar.png')
+  assert.equal(rawJson.apiUrl, 'https://srv.example.org/api/v1/files/412')
+
+  // Authenticated GET /api/v1/files/:msgId downloads binary bytes, enforces auth & scope, supports Range + ?meta=1 + HEAD
+  const unauthGet = await mod.GET(new Request('https://cdn.example.org/api/v1/files/51'))
+  assert.equal(unauthGet.status, 401)
+
+  const wrongScopeGet = await mod.GET(
+    new Request('https://cdn.example.org/api/v1/files/51?chat_id=-100999', {
+      headers: { Authorization: `Bearer ${keyData.apiKey}` },
+    }),
+  )
+  assert.equal(wrongScopeGet.status, 403)
+
+  upstreamFileName = 'report.png'
+  upstreamFileMime = 'image/png'
+  deleteCalls.length = 0
+
+  const authGet = await mod.GET(
+    new Request('https://cdn.example.org/api/v1/files/51?download=1', {
+      headers: { Authorization: `Bearer ${keyData.apiKey}` },
+    }),
+  )
+  assert.equal(authGet.status, 200)
+  assert.equal(authGet.headers.get('content-type'), 'image/png')
+  assert.equal(authGet.headers.get('cache-control'), 'private, no-store')
+  assert.ok((authGet.headers.get('content-disposition') ?? '').startsWith('attachment;'))
+  assert.deepEqual(new Uint8Array(await authGet.arrayBuffer()), sampleBytes)
+  assert.equal(deleteCalls.length, 1)
+
+  const authRange = await mod.GET(
+    new Request('https://srv.example.org/api/v1/files/51', {
+      headers: { 'X-Fylune-Api-Key': 'static-srv-secret', Range: 'bytes=0-3' },
+    }),
+  )
+  assert.equal(authRange.status, 206)
+  assert.deepEqual(new Uint8Array(await authRange.arrayBuffer()), sampleBytes.slice(0, 4))
+
+  const authHead = await mod.HEAD(
+    new Request('https://srv.example.org/api/v1/files/51', {
+      method: 'HEAD',
+      headers: { Authorization: 'Bearer static-srv-secret' },
+    }),
+  )
+  assert.equal(authHead.status, 200)
+  assert.equal(authHead.headers.get('content-length'), String(sampleBytes.byteLength))
+
+  const authMeta = await mod.GET(
+    new Request('https://cdn.example.org/api/v1/files/51?meta=1', {
+      headers: { Authorization: `Bearer ${keyData.apiKey}` },
+    }),
+  )
+  assert.equal(authMeta.status, 200)
+  const metaJson = await authMeta.json()
+  assert.equal(metaJson.ok, true)
+  assert.equal(metaJson.chatId, '-100123')
+  assert.equal(metaJson.messageId, 51)
+  assert.equal(metaJson.fileName, 'report.png')
+  assert.equal(metaJson.size, sampleBytes.byteLength)
+
+  // Missing msgId on GET /api/v1/files returns 400 JSON hint
+  const missingId = await mod.GET(
+    new Request('https://cdn.example.org/api/v1/files', {
+      headers: { Authorization: `Bearer ${keyData.apiKey}` },
+    }),
+  )
+  assert.equal(missingId.status, 400)
+
+  // /api/v1/openapi.json serves a valid OpenAPI 3.1 schema reflecting request origin
+  const specRes = await mod.GET(new Request('https://api.myhost.example/api/v1/openapi.json'))
+  assert.equal(specRes.status, 200)
+  const spec = await specRes.json()
+  assert.equal(spec.openapi, '3.1.0')
+  assert.equal(spec.servers[0].url, 'https://api.myhost.example')
+  assert.ok(spec.paths['/api/v1/files'].post)
+  assert.ok(spec.paths['/api/v1/files/{msgId}'].get)
+  assert.ok(spec.paths['/api/v1/files/{msgId}'].head)
+  assert.ok(spec.paths['/api/v1/files/{msgId}'].delete)
+  assert.ok(spec.components.securitySchemes.bearerAuth)
+
+  const specHead = await mod.HEAD(
+    new Request('https://api.myhost.example/api/v1/openapi.json', { method: 'HEAD' }),
+  )
+  assert.equal(specHead.status, 200)
+  assert.equal(await specHead.text(), '')
 
   const delRes = await mod.DELETE(
     new Request('https://srv.example.org/api/v1/files/412', {

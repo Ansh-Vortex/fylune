@@ -208,7 +208,8 @@ const server = http.createServer((req, res) => {
     relayUrl = parsed
   } else if (
     parsed.pathname === '/api/v1/files' ||
-    parsed.pathname.startsWith('/api/v1/files/')
+    parsed.pathname.startsWith('/api/v1/files/') ||
+    parsed.pathname === '/api/v1/openapi.json'
   ) {
     relayUrl = parsed
     isUploadRoute = true
