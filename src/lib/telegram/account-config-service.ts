@@ -1,8 +1,10 @@
 import { type Message } from '@mtcute/web'
+import type { AiGatewaySettings } from '@/lib/ai/ai-gateway'
 import type { StorageTarget } from '@/lib/storage/idb-vault'
 import { getActiveTelegramClient } from './client-manager'
 
 const ACCOUNT_TAG = '#fylune_account_v1'
+const MAX_ACCOUNT_CONFIG_CHARS = 3900
 
 export interface TelegramAccountConfig {
   v: 1
@@ -10,6 +12,7 @@ export interface TelegramAccountConfig {
   hostingRelayUrl: string
   botToken?: string
   botUsername?: string
+  aiSettings?: AiGatewaySettings
   updatedAt: number
 }
 
@@ -26,12 +29,21 @@ function parseAccountConfig(raw: string): TelegramAccountConfig | null {
     const jsonPart = raw.slice(ACCOUNT_TAG.length).trim()
     const parsed = JSON.parse(jsonPart) as Partial<TelegramAccountConfig>
     if (parsed && parsed.v === 1) {
+      const aiSettings =
+        parsed.aiSettings &&
+        typeof parsed.aiSettings === 'object' &&
+        typeof parsed.aiSettings.activeGateway === 'string' &&
+        typeof parsed.aiSettings.profiles === 'object' &&
+        parsed.aiSettings.profiles !== null
+          ? parsed.aiSettings
+          : undefined
       return {
         v: 1,
         storageTarget: parsed.storageTarget ?? null,
         hostingRelayUrl: typeof parsed.hostingRelayUrl === 'string' ? parsed.hostingRelayUrl : '',
         botToken: typeof parsed.botToken === 'string' ? parsed.botToken : '',
         botUsername: typeof parsed.botUsername === 'string' ? parsed.botUsername : '',
+        ...(aiSettings ? { aiSettings } : {}),
         updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now(),
       }
     }
@@ -128,21 +140,37 @@ export function saveAccountConfigToTelegram(config: {
   hostingRelayUrl: string
   botToken?: string
   botUsername?: string
+  aiSettings?: AiGatewaySettings
 }): Promise<void> {
   const run = accountSaveQueue.then(async () => {
     const client = getActiveTelegramClient()
     if (!client) return
 
+    const hasAiProfiles = Boolean(
+      config.aiSettings && Object.keys(config.aiSettings.profiles ?? {}).length > 0,
+    )
     const payload: TelegramAccountConfig = {
       v: 1,
       storageTarget: config.storageTarget,
       hostingRelayUrl: config.hostingRelayUrl,
       ...(config.botToken ? { botToken: config.botToken } : {}),
       ...(config.botUsername ? { botUsername: config.botUsername } : {}),
+      ...(hasAiProfiles && config.aiSettings ? { aiSettings: config.aiSettings } : {}),
       updatedAt: Date.now(),
     }
 
-    const textPayload = `${ACCOUNT_TAG}\n${JSON.stringify(payload)}`
+    let textPayload = `${ACCOUNT_TAG}\n${JSON.stringify(payload)}`
+    if (textPayload.length > MAX_ACCOUNT_CONFIG_CHARS && payload.aiSettings) {
+      // Keep only the active AI gateway profile if Saved Messages text approaches Telegram's 4 KB ceiling
+      const activeId = payload.aiSettings.activeGateway
+      const activeProf = payload.aiSettings.profiles[activeId]
+      payload.aiSettings = {
+        activeGateway: activeId,
+        profiles: activeProf ? { [activeId]: activeProf } : {},
+        updatedAt: payload.aiSettings.updatedAt,
+      }
+      textPayload = `${ACCOUNT_TAG}\n${JSON.stringify(payload)}`
+    }
 
     try {
       if (!activeAccountMsgId) {

@@ -1,3 +1,4 @@
+import type { AiGatewaySettings } from '@/lib/ai/ai-gateway'
 import type { PasscodeRecord } from '@/lib/crypto/passcode'
 
 const VAULT_DB_NAME = 'fylune-vault'
@@ -81,6 +82,7 @@ interface VaultSchema {
   hostingRelayUrl: string
   botToken: string
   botUsername: string
+  aiSettings: AiGatewaySettings
 }
 
 type VaultKey = keyof VaultSchema
@@ -167,6 +169,7 @@ export const idbVault = {
       idbVault.remove('hostingRelayUrl'),
       idbVault.remove('botToken'),
       idbVault.remove('botUsername'),
+      idbVault.remove('aiSettings'),
     ])
   },
 

@@ -74,6 +74,7 @@ import {
   type PublishedShareRecord,
 } from '@/lib/telegram/drive-service'
 import { formatBytes, formatExactDateTime, getInitials } from '@/lib/utils'
+import { AiGatewayPanel } from './AiGatewayPanel'
 import { useAuthStore } from '@/stores/useAuthStore'
 import { useWorkspaceStore } from '@/stores/useWorkspaceStore'
 
@@ -907,6 +908,9 @@ export function SettingsView() {
             </div>
           </div>
         </section>
+
+        {/* BYOK AI Gateways */}
+        <AiGatewayPanel />
 
         {/* Telegram Session Section */}
         <section className="space-y-4">

@@ -12,8 +12,10 @@ import {
   Pencil,
   RotateCcw,
   Share2,
+  Sparkles,
   Star,
   Trash2,
+  Wand2,
   X,
 } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
@@ -22,6 +24,11 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Separator } from '@/components/ui/separator'
 import { computeSha256Hex } from '@/lib/crypto/checksum'
+import {
+  resolveActiveProviderConfig,
+  runAiCompletion,
+  sanitizeSuggestedFileName,
+} from '@/lib/ai/ai-gateway'
 import { downloadDriveItemBytes } from '@/lib/telegram/drive-service'
 import { cn, formatBytes, formatExactDateTime } from '@/lib/utils'
 import { useAuthStore } from '@/stores/useAuthStore'
@@ -31,6 +38,7 @@ import { formatCategoryLabel, isSupportedArchiveItem } from './types'
 
 export function FileDetailsPanel() {
   const storageTarget = useAuthStore((s) => s.storageTarget)
+  const aiSettings = useAuthStore((s) => s.aiSettings)
   const items = useWorkspaceStore((s) => s.items)
   const inspectedItemId = useWorkspaceStore((s) => s.inspectedItemId)
   const detailsOpen = useWorkspaceStore((s) => s.detailsOpen)
@@ -45,11 +53,18 @@ export function FileDetailsPanel() {
   const restoreItems = useWorkspaceStore((s) => s.restoreItems)
   const setDeletePermanentIds = useWorkspaceStore((s) => s.setDeletePermanentIds)
   const setRenameItemId = useWorkspaceStore((s) => s.setRenameItemId)
+  const renameItem = useWorkspaceStore((s) => s.renameItem)
+  const updateItemDescription = useWorkspaceStore((s) => s.updateItemDescription)
   const setHostItemId = useWorkspaceStore((s) => s.setHostItemId)
 
   const [checksum, setChecksum] = React.useState<{ itemId: string; hash: string } | null>(null)
   const [hashing, setHashing] = React.useState(false)
   const [copiedHash, setCopiedHash] = React.useState(false)
+  const [aiRunning, setAiRunning] = React.useState<'summary' | 'rename' | null>(null)
+  const [suggestedRename, setSuggestedRename] = React.useState<{
+    itemId: string
+    name: string
+  } | null>(null)
 
   const item = items.find((entry) => entry.id === inspectedItemId) ?? null
   const parentFolder = item?.parentId
@@ -57,6 +72,71 @@ export function FileDetailsPanel() {
     : null
 
   const activeChecksum = item && checksum?.itemId === item.id ? checksum.hash : null
+  const activeSuggestedRename =
+    item && suggestedRename?.itemId === item.id ? suggestedRename.name : null
+  const aiConfig = resolveActiveProviderConfig(aiSettings)
+
+  const handleAiSummarize = async () => {
+    if (!item?.messageId) return
+    if (!aiConfig.ready) {
+      toast.error('Configure a BYOK AI gateway in Settings first.')
+      return
+    }
+    setAiRunning('summary')
+    try {
+      const canAttach = item.sizeBytes <= 18 * 1024 * 1024
+      const bytes = canAttach
+        ? await downloadDriveItemBytes({ messageId: item.messageId })
+        : undefined
+      const res = await runAiCompletion(aiSettings, {
+        systemPrompt:
+          'You are an expert file archivist. Summarize clearly in 1-2 concise sentences and append 2-4 relevant #tags at the end. No markdown headings.',
+        prompt: `Analyze "${item.name}" (${item.mimeType}, ${formatBytes(item.sizeBytes)}) and write a short summary + #tags.`,
+        attachment:
+          canAttach && bytes
+            ? { fileName: item.name, mimeType: item.mimeType, bytes }
+            : undefined,
+        maxTokens: 220,
+      })
+      await updateItemDescription(item.id, res.text.trim())
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'AI summary failed')
+    } finally {
+      setAiRunning(null)
+    }
+  }
+
+  const handleAiSmartRename = async () => {
+    if (!item?.messageId) return
+    if (!aiConfig.ready) {
+      toast.error('Configure a BYOK AI gateway in Settings first.')
+      return
+    }
+    setAiRunning('rename')
+    try {
+      const canAttach = item.sizeBytes <= 18 * 1024 * 1024
+      const bytes = canAttach
+        ? await downloadDriveItemBytes({ messageId: item.messageId })
+        : undefined
+      const res = await runAiCompletion(aiSettings, {
+        systemPrompt:
+          'Return ONLY a clean, descriptive lowercase kebab-case filename preserving the exact file extension. No quotes, no extra text.',
+        prompt: `Suggest a descriptive filename for "${item.name}" (${item.mimeType}). Keep its extension.`,
+        attachment:
+          canAttach && bytes
+            ? { fileName: item.name, mimeType: item.mimeType, bytes }
+            : undefined,
+        maxTokens: 48,
+        temperature: 0.2,
+      })
+      const cleanName = sanitizeSuggestedFileName(res.text, item.name)
+      setSuggestedRename({ itemId: item.id, name: cleanName })
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Smart rename failed')
+    } finally {
+      setAiRunning(null)
+    }
+  }
 
   const handleComputeSha256 = async () => {
     if (!item?.messageId) return
@@ -283,6 +363,31 @@ export function FileDetailsPanel() {
                 </div>
               </dl>
 
+              {item.description && (
+                <>
+                  <Separator />
+                  <div className="space-y-1.5" data-testid="details-notes-box">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                        Notes &amp; AI Summary
+                      </span>
+                      {!item.trashed && (
+                        <button
+                          type="button"
+                          onClick={() => void updateItemDescription(item.id, '')}
+                          className="text-[11px] text-muted-foreground hover:text-foreground cursor-pointer"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                    <p className="whitespace-pre-wrap rounded-md border border-border-subtle bg-surface p-2.5 text-[12px] leading-relaxed text-foreground">
+                      {item.description}
+                    </p>
+                  </div>
+                </>
+              )}
+
               {item.telegramLink && (
                 <>
                   <Separator />
@@ -352,6 +457,99 @@ export function FileDetailsPanel() {
                       </div>
                     )}
                   </div>
+
+                  {!item.trashed && (
+                    <>
+                      <Separator />
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                            AI Tools
+                          </span>
+                          <Badge variant="outline" className="text-[10px] font-mono">
+                            {aiConfig.preset.name}
+                          </Badge>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            data-testid="details-ai-summarize"
+                            disabled={aiRunning !== null || !aiConfig.ready}
+                            onClick={() => void handleAiSummarize()}
+                            className="h-8 justify-start px-2.5 text-[11.5px]"
+                          >
+                            {aiRunning === 'summary' ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Sparkles className="h-3.5 w-3.5" />
+                            )}
+                            Summarize
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            data-testid="details-ai-rename"
+                            disabled={aiRunning !== null || !aiConfig.ready}
+                            onClick={() => void handleAiSmartRename()}
+                            className="h-8 justify-start px-2.5 text-[11.5px]"
+                          >
+                            {aiRunning === 'rename' ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Wand2 className="h-3.5 w-3.5" />
+                            )}
+                            Smart Rename
+                          </Button>
+                        </div>
+
+                        {!aiConfig.ready && (
+                          <p className="text-[11px] text-muted-foreground">
+                            Configure a BYOK key or Ollama in Settings to run AI tools.
+                          </p>
+                        )}
+
+                        {activeSuggestedRename && (
+                          <div
+                            data-testid="details-ai-rename-preview"
+                            className="rounded-lg border border-border-subtle bg-surface p-2 space-y-2"
+                          >
+                            <p className="text-[11px] text-muted-foreground">Suggested name:</p>
+                            <p className="break-all font-mono text-[11.5px] font-medium text-foreground">
+                              {activeSuggestedRename}
+                            </p>
+                            <div className="flex items-center gap-1.5">
+                              <Button
+                                type="button"
+                                size="sm"
+                                data-testid="details-ai-rename-apply"
+                                onClick={async () => {
+                                  await renameItem(item.id, activeSuggestedRename)
+                                  setSuggestedRename(null)
+                                  toast.success(`Renamed to ${activeSuggestedRename}`)
+                                }}
+                                className="h-7 flex-1 text-[11px]"
+                              >
+                                Apply
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => setSuggestedRename(null)}
+                                className="h-7 text-[11px]"
+                              >
+                                Dismiss
+                              </Button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  )}
                 </>
               )}
 

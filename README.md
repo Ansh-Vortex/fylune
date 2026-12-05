@@ -174,6 +174,11 @@
 - **Image Lightbox**: Smooth pan-and-zoom (`40%–350%`), wheel zoom, `90°` rotation, and gallery navigation (`Alt + Left / Right`).
 - **Audio Player, PDF Viewer, & Code Editor**: Play audio inline with looping, inspect PDFs natively, and edit text/code files with direct save-back to Telegram.
 
+### BYOK Multi-Gateway AI Workspace
+- **10 Built-In Gateways + Custom Wire Protocols**: Connect directly from the browser using your own API keys (or zero keys locally) across **OpenAI**, **Anthropic Claude**, **Google Gemini**, **OpenRouter**, **Groq**, **Mistral AI**, **DeepSeek**, **xAI (Grok)**, **Ollama Local** (`http://localhost:11434`), and **Custom / 3rd-Party** endpoints (LM Studio, vLLM, LiteLLM, Cloudflare AI Gateway, Azure OpenAI) supporting OpenAI, Anthropic, and Gemini wire protocols plus custom HTTP headers JSON.
+- **Live Model Discovery & Verification**: Fetch available models from `/models` or Ollama `/api/tags` directly in **Settings → BYOK AI Gateways**, select suggested models, and run `Save & Test Connection` with live latency readout.
+- **Workspace AI Tools & `Ask AI` Drawer**: One-click **Summarize** (saved to item Notes) and **Smart Rename** in the Properties Inspector (`FileDetailsPanel`), plus an interactive **Ask AI** drawer inside `FileViewerModal` supporting text, code, images, PDFs, and Whisper/Gemini audio transcription. Keys stay local-first in IndexedDB (`fylune-vault`) and sync privately via Telegram Saved Messages (`#fylune_account_v1`).
+
 ### Security & Session Lifecycle
 - **QR Code & Phone + 2FA Auth**: Authorize via live QR SVG scan or international phone code + Telegram cloud 2FA password.
 - **PBKDF2-SHA256 UI Lock & Idle Auto-Lock**: Protect active tabs with a local passcode lock and configurable inactivity timer, plus full remote session revocation (`auth.logOut`).
@@ -242,11 +247,12 @@ Read the full state machine, transport lifecycle, and storage design in [docs/AR
 │   │   ├── hosting/                        # HostLinkDialog (multi-file bundles, /cdn/*) & PublicShareView (/s/*)
 │   │   ├── lock/                           # LockScreen & SetPasscodeDialog (PBKDF2-SHA256)
 │   │   ├── onboarding/                     # ApiCredentialsPanel, QR/Phone auth, SecurityDisclosure
-│   │   ├── settings/                       # Storage target switcher, cache stats, relay & wipe
+│   │   ├── settings/                       # Storage target, BYOK AI gateways, Hosting & API keys, wipe
 │   │   ├── storage/                        # StorageTargetDialog & channel creation
 │   │   ├── transfers/                      # TransferQueueDrawer (upload/download/ZIP queue)
-│   │   └── viewer/                         # VideoPlayer, AudioPlayer, Lightbox, PDF, Archive, Code
+│   │   └── viewer/                         # VideoPlayer, AudioPlayer, Lightbox, PDF, Archive, Code, Ask AI
 │   ├── lib/
+│   │   ├── ai/                             # ai-gateway.ts (10 BYOK gateways, OpenAI/Anthropic/Gemini/Ollama)
 │   │   ├── crypto/                         # checksum.ts (SHA-256) & passcode.ts (PBKDF2)
 │   │   ├── files/                          # archive, clipboard, drag, hosting, media-cache, share-bundle
 │   │   ├── storage/                        # idb-vault.ts (typed IndexedDB persistence)
@@ -254,6 +260,7 @@ Read the full state machine, transport lifecycle, and storage design in [docs/AR
 │   ├── stores/                             # useAuthStore, useTransferStore, useWorkspaceStore
 │   └── styles/globals.css                  # Tailwind v4 tokens & Geist variable typography
 ├── tests/
+│   ├── ai-gateway.test.mjs                 # Unit tests for all BYOK gateways, audio/PDF/vision & validation
 │   ├── drive-index.test.mjs                # Unit tests for #fylune_index_v1 & share post parsers
 │   ├── raw.test.mjs                        # Unit tests for /api/raw (Range, CSP, sealing, short links)
 │   └── share-bundle.test.mjs               # Unit tests for multi-file bundles, cycles & v1/v2 codecs

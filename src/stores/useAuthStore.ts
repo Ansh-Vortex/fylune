@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { createDefaultAiSettings, type AiGatewaySettings } from '@/lib/ai/ai-gateway'
 import type { ConnectionState } from '@mtcute/web'
 import { hashPasscode, verifyPasscode } from '@/lib/crypto/passcode'
 import {
@@ -44,6 +45,7 @@ interface AuthState {
   hostingRelayUrl: string
   botToken: string
   botUsername: string
+  aiSettings: AiGatewaySettings
   connectionState: ConnectionState
   hasPasscode: boolean
   autoLockMinutes: number
@@ -55,6 +57,7 @@ interface AuthState {
   setStorageTarget: (target: StorageTarget | null) => Promise<void>
   setHostingRelayUrl: (url: string) => Promise<void>
   setBotToken: (token: string, username?: string | null) => Promise<void>
+  setAiSettings: (aiSettings: AiGatewaySettings) => Promise<void>
   completeLogin: (profile: TelegramProfile) => Promise<void>
   refreshProfile: () => Promise<void>
   setConnectionState: (state: ConnectionState) => void
@@ -85,6 +88,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   hostingRelayUrl: '',
   botToken: '',
   botUsername: '',
+  aiSettings: createDefaultAiSettings(),
   connectionState: 'offline',
   hasPasscode: false,
   autoLockMinutes: 0,
@@ -105,6 +109,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         hostingRelayUrl,
         savedBotToken,
         savedBotUsername,
+        savedAiSettings,
       ] = await Promise.all([
         idbVault.get('apiCredentials'),
         idbVault.get('passcode'),
@@ -114,6 +119,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         idbVault.get('hostingRelayUrl'),
         idbVault.get('botToken'),
         idbVault.get('botUsername'),
+        idbVault.get('aiSettings'),
       ])
 
       if (gen !== bootstrapGeneration) return
@@ -147,6 +153,8 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         return
       }
 
+      const effectiveAi = savedAiSettings ?? createDefaultAiSettings()
+
       set({
         credentials: effectiveCreds,
         hasPasscode,
@@ -156,6 +164,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         hostingRelayUrl: hostingRelayUrl ?? '',
         botToken: savedBotToken ?? '',
         botUsername: savedBotUsername ?? '',
+        aiSettings: effectiveAi,
       })
 
       const result = await restoreTelegramSession(effectiveCreds)
@@ -174,6 +183,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         let nextRelayUrl = hostingRelayUrl ?? ''
         let nextBotToken = savedBotToken ?? ''
         let nextBotUsername = savedBotUsername ?? ''
+        let nextAiSettings = effectiveAi
 
         if (remoteConfig) {
           if (
@@ -204,6 +214,13 @@ export const useAuthStore = create<AuthState>((set, get) => ({
             nextBotUsername = remoteConfig.botUsername
             await idbVault.set('botUsername', nextBotUsername)
           }
+          if (
+            remoteConfig.aiSettings &&
+            remoteConfig.aiSettings.updatedAt > nextAiSettings.updatedAt
+          ) {
+            nextAiSettings = remoteConfig.aiSettings
+            await idbVault.set('aiSettings', nextAiSettings)
+          }
         }
 
         if (gen !== bootstrapGeneration) return
@@ -215,6 +232,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
           hostingRelayUrl: nextRelayUrl,
           botToken: nextBotToken,
           botUsername: nextBotUsername,
+          aiSettings: nextAiSettings,
           bootMessage: null,
         })
         return
@@ -272,6 +290,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       hostingRelayUrl: get().hostingRelayUrl,
       botToken: get().botToken,
       botUsername: get().botUsername,
+      aiSettings: get().aiSettings,
     })
   },
 
@@ -288,6 +307,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       hostingRelayUrl: clean,
       botToken: get().botToken,
       botUsername: get().botUsername,
+      aiSettings: get().aiSettings,
     })
   },
 
@@ -311,6 +331,23 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       hostingRelayUrl: get().hostingRelayUrl,
       botToken: clean,
       botUsername: cleanUsername,
+      aiSettings: get().aiSettings,
+    })
+  },
+
+  setAiSettings: async (nextSettings) => {
+    const stamped: AiGatewaySettings = {
+      ...nextSettings,
+      updatedAt: Date.now(),
+    }
+    await idbVault.set('aiSettings', stamped)
+    set({ aiSettings: stamped })
+    await saveAccountConfigToTelegram({
+      storageTarget: get().storageTarget,
+      hostingRelayUrl: get().hostingRelayUrl,
+      botToken: get().botToken,
+      botUsername: get().botUsername,
+      aiSettings: stamped,
     })
   },
 
@@ -330,6 +367,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     let resolvedRelay = get().hostingRelayUrl
     let resolvedBotToken = get().botToken
     let resolvedBotUsername = get().botUsername
+    let resolvedAiSettings = get().aiSettings
 
     if (remoteConfig) {
       if (remoteConfig.storageTarget) {
@@ -348,12 +386,22 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         resolvedBotUsername = remoteConfig.botUsername
         await idbVault.set('botUsername', resolvedBotUsername)
       }
-    } else if (resolvedTarget || resolvedRelay || resolvedBotToken) {
+      if (remoteConfig.aiSettings) {
+        resolvedAiSettings = remoteConfig.aiSettings
+        await idbVault.set('aiSettings', resolvedAiSettings)
+      }
+    } else if (
+      resolvedTarget ||
+      resolvedRelay ||
+      resolvedBotToken ||
+      Object.keys(resolvedAiSettings.profiles).length > 0
+    ) {
       await saveAccountConfigToTelegram({
         storageTarget: resolvedTarget,
         hostingRelayUrl: resolvedRelay,
         botToken: resolvedBotToken,
         botUsername: resolvedBotUsername,
+        aiSettings: resolvedAiSettings,
       })
     }
 
@@ -365,6 +413,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       hostingRelayUrl: resolvedRelay,
       botToken: resolvedBotToken,
       botUsername: resolvedBotUsername,
+      aiSettings: resolvedAiSettings,
       bootMessage: null,
     })
   },
@@ -475,6 +524,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         hostingRelayUrl: '',
         botToken: '',
         botUsername: '',
+        aiSettings: createDefaultAiSettings(),
         connectionState: 'offline',
         hasPasscode: false,
         credentials: clearCredentials ? null : get().credentials,
