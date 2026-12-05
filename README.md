@@ -178,8 +178,7 @@
 - **QR Code & Phone + 2FA Auth**: Authorize via live QR SVG scan or international phone code + Telegram cloud 2FA password.
 - **PBKDF2-SHA256 UI Lock & Idle Auto-Lock**: Protect active tabs with a local passcode lock and configurable inactivity timer, plus full remote session revocation (`auth.logOut`).
 
-<details>
-<summary><strong>Keyboard Shortcuts Reference</strong></summary>
+### Keyboard Shortcuts Reference
 
 | Shortcut | Action |
 | --- | --- |
@@ -195,8 +194,6 @@
 | `/` | Focus workspace search input |
 | `?` | Open Keyboard Shortcuts dialog |
 | `Space` / `Esc` | Toggle selection / clear selection |
-
-</details>
 
 ---
 
@@ -218,9 +215,6 @@ Read the full state machine, transport lifecycle, and storage design in [docs/AR
 ---
 
 ## Repository Structure
-
-<details>
-<summary><strong>Click to expand complete workspace layout</strong></summary>
 
 ```text
 .
@@ -275,8 +269,6 @@ Read the full state machine, transport lifecycle, and storage design in [docs/AR
 ├── vercel.json                             # Vercel rewrites & sandbox CSP headers
 └── vite.config.ts                          # Vite 8 build & local /api/raw dev middleware
 ```
-
-</details>
 
 ---
 
@@ -350,8 +342,7 @@ Fylune ships with [`vercel.json`](vercel.json) configured for SPA routing, `/cdn
 > [!TIP]
 > **Zero-Env Bot Setup:** You do not need to configure `TELEGRAM_BOT_TOKEN` in Vercel or Docker unless you want a server-wide fixed token. Signed-in users can paste their own `@BotFather` token directly in **Settings → Public Sharing & Bot Token** (or inside the **Share Link** dialog), and it automatically syncs to their Telegram **Saved Messages** (`#fylune_account_v1`) across all devices.
 
-<details>
-<summary><strong>Self-Hosting with Docker or Node.js (VPS / Coolify / Own Domain)</strong></summary>
+### Self-Hosting with Docker or Node.js (VPS / Coolify / Own Domain)
 
 To host Fylune publicly on your own domain with full `/s/...` public multi-file share pages and `/cdn/...` direct streaming:
 
@@ -377,10 +368,7 @@ TELEGRAM_BOT_TOKEN=your_bot_token PORT=3000 pnpm start
 
 Put Nginx or Caddy with HTTPS in front of port `3000`. Fylune automatically serves `dist/`, routes `/s/...` public share bundles without requiring login, and streams `/cdn/...` directly through `api/raw.ts`.
 
-</details>
-
-<details>
-<summary><strong>Storage REST API Reference (/api/v1/files)</strong></summary>
+### Storage REST API Reference (`/api/v1/files`)
 
 Mint a scoped `fylune_k1.` Bearer key in **Settings → Developer Storage API** (or configure `FYLUNE_API_KEY` + `TELEGRAM_BOT_TOKEN` + `TELEGRAM_DEFAULT_CHAT_ID` in your self-hosted `.env`).
 
@@ -399,10 +387,7 @@ curl -X DELETE "https://your-fylune-host/api/v1/files/412" \
 - **Upload size limits:** Up to **50 MB** on standard Telegram Bot API relays (`server.mjs` / Docker), **2 GB** with `docker compose --profile full up -d` (`local-telegram-bot-api`), or **4.5 MB** per request on Vercel Serverless Functions.
 - **Sync behavior:** Files uploaded through `/api/v1/files` automatically appear inside your Fylune Drive UI the next time you sync in the browser.
 
-</details>
-
-<details>
-<summary><strong>Other Static Hosting Options (Cloudflare Pages, Netlify, Nginx/Caddy)</strong></summary>
+### Other Static Hosting Options (Cloudflare Pages, Netlify, Nginx/Caddy)
 
 - **Cloudflare Pages / Netlify**: Run `pnpm build`, publish `dist/`, and configure SPA fallback (`/* /index.html 200`).
 - **Nginx / Caddy**: Serve `dist/` over HTTPS with `.wasm` mapped to `application/wasm` and SPA fallback to `/index.html`:
@@ -410,16 +395,11 @@ curl -X DELETE "https://your-fylune-host/api/v1/files/412" \
   Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self' wss://*.web.telegram.org; frame-ancestors 'none';
   ```
 
-</details>
-
-<details>
-<summary><strong>Troubleshooting Common Issues</strong></summary>
+### Troubleshooting Common Issues
 
 - **"Unable to reach Telegram WebSocket servers"**: Ensure **Test DC mode** is **OFF** for real phone numbers, and check that firewalls/extensions are not blocking `wss://*.web.telegram.org`.
 - **`API_ID_INVALID`**: Verify that `API ID` is numeric and `API Hash` matches the exact 32-character hex string from [my.telegram.org/apps](https://my.telegram.org/apps).
 - **Locked out of local passcode**: Click **Disconnect & clear local session** on the Lock Screen or clear site IndexedDB storage in DevTools.
-
-</details>
 
 ---
 
