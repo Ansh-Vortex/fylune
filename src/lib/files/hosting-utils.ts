@@ -40,6 +40,7 @@ export interface VerifyBotTokenResult {
   canAccessChat: boolean | null
   chatAccessError: string | null
   sealedToken: string
+  apiKey?: string
   encrypted: boolean
 }
 
@@ -173,6 +174,7 @@ export async function checkHostingRelayHealth(
 export async function verifyAndSealBotToken(params: {
   botToken: string
   checkChatId?: string | null
+  mintApiKey?: boolean
   baseUrl?: string | null
 }): Promise<VerifyBotTokenResult> {
   const origin = normalizeHostingOrigin(params.baseUrl)
@@ -186,6 +188,7 @@ export async function verifyAndSealBotToken(params: {
     body: JSON.stringify({
       botToken: params.botToken.trim(),
       ...(params.checkChatId ? { checkChatId: params.checkChatId } : {}),
+      ...(params.mintApiKey ? { mintApiKey: true } : {}),
     }),
   })
 

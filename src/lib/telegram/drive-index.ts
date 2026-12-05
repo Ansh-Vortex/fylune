@@ -144,6 +144,26 @@ export function parsePublishedShareBundleText(raw: string): PublicShareBundle | 
   }
 }
 
+const API_FOLDER_TAG = '#fylune_folder:'
+
+export function parseApiFolderCaption(captionText?: string): {
+  folderId: string | null
+  cleanCaption?: string
+} {
+  if (!captionText) return { folderId: null }
+  const firstNewline = captionText.indexOf('\n')
+  const firstLine = (firstNewline >= 0 ? captionText.slice(0, firstNewline) : captionText).trim()
+  if (!firstLine.startsWith(API_FOLDER_TAG)) {
+    return { folderId: null, cleanCaption: captionText }
+  }
+  const folderId = firstLine.slice(API_FOLDER_TAG.length).trim()
+  const rest = firstNewline >= 0 ? captionText.slice(firstNewline + 1).trim() : ''
+  return {
+    folderId: /^[A-Za-z0-9_-]{3,80}$/.test(folderId) ? folderId : null,
+    cleanCaption: rest || undefined,
+  }
+}
+
 export function applyManifestToMediaEntries(
   entries: RawTelegramMediaEntry[],
   target: Pick<StorageTarget, 'kind'>,
@@ -151,9 +171,12 @@ export function applyManifestToMediaEntries(
 ): DriveItem[] {
   const isSharedTarget =
     target.kind === 'channel' || target.kind === 'supergroup' || target.kind === 'group'
+  const knownFolderIds = new Set(manifest.folders.map((f) => f.id))
 
   const fileItems: DriveItem[] = entries.map((entry) => {
     const override = manifest.overrides[String(entry.messageId)]
+    const { folderId: apiFolderId, cleanCaption } = parseApiFolderCaption(entry.captionText)
+    const fallbackParentId = apiFolderId && knownFolderIds.has(apiFolderId) ? apiFolderId : null
     const finalName = override?.name?.trim() || entry.rawName
     const extension = extractExtension(finalName)
     const category = inferFileCategory(finalName, entry.mimeType)
@@ -161,7 +184,7 @@ export function applyManifestToMediaEntries(
     return {
       id: `msg-${entry.messageId}`,
       messageId: entry.messageId,
-      parentId: override?.parentId ?? null,
+      parentId: override?.parentId !== undefined ? override.parentId : fallbackParentId,
       name: finalName,
       category,
       extension,
@@ -177,7 +200,7 @@ export function applyManifestToMediaEntries(
       duration: entry.duration,
       thumbUrl: entry.thumbUrl ?? null,
       telegramLink: entry.telegramLink ?? null,
-      description: override?.description ?? entry.captionText,
+      description: override?.description ?? cleanCaption,
     }
   })
 

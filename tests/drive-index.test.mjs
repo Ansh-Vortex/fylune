@@ -184,3 +184,55 @@ test('applyManifestToMediaEntries applies overrides, folder nesting, trash exclu
   const savedItems = indexMod.applyManifestToMediaEntries(entries, { kind: 'saved' }, manifest)
   assert.equal(savedItems.find((i) => i.id === 'msg-10').shared, false)
 })
+
+test('applyManifestToMediaEntries assigns API-uploaded files via #fylune_folder tag cleanly', () => {
+  const manifest = {
+    v: 1,
+    updatedAt: 1733320000000,
+    folders: [
+      {
+        id: 'fld-api',
+        parentId: null,
+        name: 'API Uploads',
+        createdAt: '2026-12-01T00:00:00.000Z',
+        modifiedAt: '2026-12-01T00:00:00.000Z',
+      },
+    ],
+    overrides: {},
+  }
+
+  const items = indexMod.applyManifestToMediaEntries(
+    [
+      {
+        messageId: 77,
+        rawName: 'demo.mp4',
+        mimeType: 'video/mp4',
+        sizeBytes: 9000,
+        createdAtIso: '2026-12-05T00:00:00.000Z',
+        modifiedAtIso: '2026-12-05T00:00:00.000Z',
+        captionText: '#fylune_folder:fld-api\nUploaded from CI pipeline',
+      },
+      {
+        messageId: 78,
+        rawName: 'orphan.png',
+        mimeType: 'image/png',
+        sizeBytes: 1200,
+        createdAtIso: '2026-12-05T00:00:00.000Z',
+        modifiedAtIso: '2026-12-05T00:00:00.000Z',
+        captionText: '#fylune_folder:fld-missing',
+      },
+    ],
+    { kind: 'channel' },
+    manifest,
+  )
+
+  const apiFolder = items.find((i) => i.id === 'fld-api')
+  const demo = items.find((i) => i.id === 'msg-77')
+  const orphan = items.find((i) => i.id === 'msg-78')
+
+  assert.equal(apiFolder.itemCount, 1)
+  assert.equal(demo.parentId, 'fld-api')
+  assert.equal(demo.description, 'Uploaded from CI pipeline')
+  assert.equal(orphan.parentId, null)
+  assert.equal(orphan.description, undefined)
+})

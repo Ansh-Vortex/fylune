@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ## [Unreleased]
 
 ### Added
+- **Developer Storage REST API (`/api/v1/files`)**: `POST /api/v1/files` (`multipart/form-data` & raw binary uploads, optional `folder_id` placement via `#fylune_folder:`) returning instant `cdnUrl`, `downloadUrl`, and `shareUrl`, plus `DELETE /api/v1/files/:messageId`, `fylune_k1.` scoped Bearer keys, `FYLUNE_API_KEY` server key support, and an interactive **Developer Storage API** card in Settings.
 - **Published Short Link Manager**: Scan storage channels in **Settings → Public Hosting** to inspect, copy, open, and permanently revoke `#fylune_share_v1` short links (`/s/p-...`).
 - **Docker 2 GB Bot API Profile**: Optional `telegram-bot-api` service under `docker-compose.yml` (`--profile full`) supporting public `/cdn/*` and `/s/*` streams up to 2 GB.
 - **Automated Releases & Security**: Added multi-arch GHCR Docker publish workflow (`.github/workflows/release.yml`), CI Docker build check, CodeQL SAST scanning, `.gitattributes`, and unit tests for Telegram drive index helpers (`tests/drive-index.test.mjs`).

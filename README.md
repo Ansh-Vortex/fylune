@@ -167,6 +167,7 @@
 - **Archive Explorer & Compressor (`fflate`)**: Inspect `.zip` and `.gz` archives inline, preview entries, extract single items or whole archives into Telegram folders, and compress selections to `.zip`.
 - **File Integrity & Hosting**: Compute **SHA-256 checksums** in the Details inspector and generate Fylune deep links (`#open=`, `#dl=`), inline Data URIs (`<= 2 MB`), or `/cdn/*` direct URLs.
 - **Public Multi-File Share Pages (`/s/...` & `/s/p-...`, Zero Login for Recipients)**: Share **1 file, multiple selected files, or entire nested folders** as one clean transfer page displaying bundle title, file count, total size, inline previews, per-file downloads, scannable **QR Codes**, optional channel-backed **`/s/p-...` short links**, live bot channel admin checks, and **streamed ZIP downloads** (`Download All` / `Download Selected (.zip)`) without requiring visitors to sign into Telegram.
+- **Developer Storage REST API (`/api/v1/files`)**: Generate scoped `fylune_k1.` API keys directly inside **Settings → Developer Storage API** (or configure `FYLUNE_API_KEY` on self-hosted servers) to upload videos, images, or archives programmatically via `POST /api/v1/files` (`multipart/form-data` or raw binary, optional `folder_id` placement via `#fylune_folder:`), receive instant `/cdn/*` & `/s/...` URLs, and delete via `DELETE /api/v1/files/:messageId`. Uploaded files sync straight into your Fylune workspace automatically.
 
 ### Built-In Viewers & Players
 - **Theater Video Player**: Seek bar, playback speed (`0.5x–2x`), volume, Picture-in-Picture, fullscreen, codec fallback notice, and media hotkeys.
@@ -343,6 +344,8 @@ Fylune ships with [`vercel.json`](vercel.json) configured for SPA routing, `/cdn
 | `TELEGRAM_CACHE_CHAT_ID` | Server-only (`api/raw.ts`) | Optional | Separate private log channel so temporary relay forwards stay hidden |
 | `TELEGRAM_BOT_API_URL` | Server-only (`api/raw.ts`) | Optional | Self-hosted Bot API base URL to raise file relay limit from `20 MB` to `2 GB` |
 | `TELEGRAM_ALLOWED_CHAT_IDS` | Server-only (`api/raw.ts`) | Optional | Comma-separated allowlist of permitted chat IDs (`-100...`) |
+| `FYLUNE_API_KEY` | Server-only (`api/raw.ts`) | Optional | Static Bearer API key for `POST` / `DELETE /api/v1/files` (not needed if using in-app `fylune_k1.` keys) |
+| `TELEGRAM_DEFAULT_CHAT_ID` | Server-only (`api/raw.ts`) | Optional | Default destination channel/group ID when uploading with `FYLUNE_API_KEY` without an explicit `chat_id` |
 
 > [!TIP]
 > **Zero-Env Bot Setup:** You do not need to configure `TELEGRAM_BOT_TOKEN` in Vercel or Docker unless you want a server-wide fixed token. Signed-in users can paste their own `@BotFather` token directly in **Settings → Public Sharing & Bot Token** (or inside the **Share Link** dialog), and it automatically syncs to their Telegram **Saved Messages** (`#fylune_account_v1`) across all devices.
@@ -373,6 +376,28 @@ TELEGRAM_BOT_TOKEN=your_bot_token PORT=3000 pnpm start
 ```
 
 Put Nginx or Caddy with HTTPS in front of port `3000`. Fylune automatically serves `dist/`, routes `/s/...` public share bundles without requiring login, and streams `/cdn/...` directly through `api/raw.ts`.
+
+</details>
+
+<details>
+<summary><strong>Storage REST API Reference (/api/v1/files)</strong></summary>
+
+Mint a scoped `fylune_k1.` Bearer key in **Settings → Developer Storage API** (or configure `FYLUNE_API_KEY` + `TELEGRAM_BOT_TOKEN` + `TELEGRAM_DEFAULT_CHAT_ID` in your self-hosted `.env`).
+
+```bash
+# Upload a video/image/file directly into Fylune (optional folder_id places it inside that folder on sync)
+curl -X POST "https://your-fylune-host/api/v1/files" \
+  -H "Authorization: Bearer fylune_k1.<your_key>" \
+  -F "file=@./demo.mp4" \
+  -F "folder_id=fld-..."
+
+# Delete a previously uploaded message
+curl -X DELETE "https://your-fylune-host/api/v1/files/412" \
+  -H "Authorization: Bearer fylune_k1.<your_key>"
+```
+
+- **Upload size limits:** Up to **50 MB** on standard Telegram Bot API relays (`server.mjs` / Docker), **2 GB** with `docker compose --profile full up -d` (`local-telegram-bot-api`), or **4.5 MB** per request on Vercel Serverless Functions.
+- **Sync behavior:** Files uploaded through `/api/v1/files` automatically appear inside your Fylune Drive UI the next time you sync in the browser.
 
 </details>
 

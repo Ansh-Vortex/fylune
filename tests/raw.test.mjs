@@ -14,6 +14,7 @@ let upstreamFileMime = 'image/png'
 let upstreamFileName = 'photo.png'
 let forwardMode = 'media'
 const deleteCalls = []
+const uploadCalls = []
 const originalFetch = globalThis.fetch
 
 before(async () => {
@@ -96,6 +97,28 @@ before(async () => {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
       })
+    }
+    if (s.includes('/sendDocument')) {
+      const form = init?.body
+      const doc = form && typeof form.get === 'function' ? form.get('document') : null
+      const caption = form && typeof form.get === 'function' ? form.get('caption') : ''
+      const chat = form && typeof form.get === 'function' ? form.get('chat_id') : ''
+      uploadCalls.push({ chat, caption, fileName: doc?.name ?? 'upload.bin', size: doc?.size ?? 0 })
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          result: {
+            message_id: 412,
+            document: {
+              file_id: 'doc_up_1',
+              file_name: doc?.name ?? 'upload.bin',
+              file_size: doc?.size ?? 4,
+              mime_type: doc?.type || 'video/mp4',
+            },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )
     }
     if (s.includes('/file/bot')) {
       const range = init?.headers && new Headers(init.headers).get('range')
@@ -238,4 +261,110 @@ test('verifies and seals site-saved Bot Token with AES-256-GCM and resolves shor
   )
   assert.equal(tampered.status, 503)
   assert.ok(originalFetch)
+})
+
+test('REST Storage API mints scoped fylune_k1 keys, uploads to Telegram, enforces scope, and deletes files', async () => {
+  process.env.TELEGRAM_SEAL_SECRET = 'ci-test-seal-secret-value'
+  const botToken = '987654321:AAFakeSiteBotToken_0123456789abcdef'
+  uploadCalls.length = 0
+
+  const keyRes = await mod.POST(
+    new Request('https://example.com/api/raw', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ botToken, checkChatId: '-100123', mintApiKey: true }),
+    }),
+  )
+  assert.equal(keyRes.status, 200)
+  const keyData = await keyRes.json()
+  assert.ok(keyData.apiKey && keyData.apiKey.startsWith('fylune_k1.s1.'))
+
+  // Read-only sealed bt tokens must NOT be accepted on /api/v1/files
+  const readOnlyRejected = await mod.POST(
+    new Request('https://example.com/api/v1/files?name=test.bin', {
+      method: 'POST',
+      headers: { Authorization: `Bearer fylune_k1.${keyData.sealedToken}` },
+      body: Uint8Array.from([1, 2, 3]),
+    }),
+  )
+  assert.equal(readOnlyRejected.status, 401)
+
+  // Missing auth fails with 401
+  const noAuth = await mod.POST(
+    new Request('https://example.com/api/v1/files?name=test.bin', {
+      method: 'POST',
+      body: Uint8Array.from([1, 2, 3]),
+    }),
+  )
+  assert.equal(noAuth.status, 401)
+
+  // Multipart upload with folder_id succeeds cleanly
+  const fd = new FormData()
+  fd.append('file', new File([Uint8Array.from([10, 20, 30, 40])], 'launch-clip.mp4', { type: 'video/mp4' }))
+  fd.append('folder_id', 'fld-api')
+  fd.append('caption', 'CI clip')
+
+  const upRes = await mod.POST(
+    new Request('https://cdn.example.org/api/v1/files', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${keyData.apiKey}` },
+      body: fd,
+    }),
+  )
+  assert.equal(upRes.status, 201)
+  const upData = await upRes.json()
+  assert.equal(upData.ok, true)
+  assert.equal(upData.messageId, 412)
+  assert.equal(upData.chatId, '-100123')
+  assert.equal(upData.fileName, 'launch-clip.mp4')
+  assert.equal(upData.folderId, 'fld-api')
+  assert.ok(upData.cdnUrl.startsWith('https://cdn.example.org/cdn/-100123/412/launch-clip.mp4?bt='))
+  assert.ok(upData.downloadUrl.includes('download=1'))
+  assert.ok(upData.shareUrl && upData.shareUrl.startsWith('https://cdn.example.org/s/'))
+  assert.equal(uploadCalls[0].caption, '#fylune_folder:fld-api\nCI clip')
+
+  // Scoped user API key rejects uploading to a mismatched chat_id
+  const wrongChat = await mod.POST(
+    new Request('https://cdn.example.org/api/v1/files?chat_id=-100999&name=bad.bin', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${keyData.apiKey}` },
+      body: Uint8Array.from([1, 2]),
+    }),
+  )
+  assert.equal(wrongChat.status, 403)
+
+  // Static server FYLUNE_API_KEY + raw binary upload + DELETE endpoint work cleanly
+  process.env.FYLUNE_API_KEY = 'static-srv-secret'
+  process.env.TELEGRAM_BOT_TOKEN = botToken
+  process.env.TELEGRAM_DEFAULT_CHAT_ID = '-100555'
+
+  const rawUp = await mod.POST(
+    new Request('https://srv.example.org/api/v1/files?name=avatar.png', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer static-srv-secret',
+        'Content-Type': 'image/png',
+      },
+      body: sampleBytes,
+    }),
+  )
+  assert.equal(rawUp.status, 201)
+  const rawJson = await rawUp.json()
+  assert.equal(rawJson.chatId, '-100555')
+  assert.equal(rawJson.cdnUrl, 'https://srv.example.org/cdn/-100555/412/avatar.png')
+
+  const delRes = await mod.DELETE(
+    new Request('https://srv.example.org/api/v1/files/412', {
+      method: 'DELETE',
+      headers: { 'X-Fylune-Api-Key': 'static-srv-secret' },
+    }),
+  )
+  assert.equal(delRes.status, 200)
+  const delJson = await delRes.json()
+  assert.equal(delJson.ok, true)
+  assert.equal(delJson.messageId, 412)
+
+  delete process.env.FYLUNE_API_KEY
+  delete process.env.TELEGRAM_BOT_TOKEN
+  delete process.env.TELEGRAM_DEFAULT_CHAT_ID
 })

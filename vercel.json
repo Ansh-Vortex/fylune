@@ -6,6 +6,14 @@
   "outputDirectory": "dist",
   "rewrites": [
     {
+      "source": "/api/v1/files",
+      "destination": "/api/raw?v1=files"
+    },
+    {
+      "source": "/api/v1/files/:msgId",
+      "destination": "/api/raw?v1=files&msg_id=:msgId"
+    },
+    {
       "source": "/cdn/:chatId/:msgId/:fileName",
       "destination": "/api/raw?chat_id=:chatId&msg_id=:msgId&name=:fileName"
     },

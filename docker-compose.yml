@@ -15,6 +15,8 @@ services:
       TELEGRAM_BOT_API_URL: "${TELEGRAM_BOT_API_URL:-}"
       TELEGRAM_ALLOWED_CHAT_IDS: "${TELEGRAM_ALLOWED_CHAT_IDS:-}"
       TELEGRAM_SEAL_SECRET: "${TELEGRAM_SEAL_SECRET:-}"
+      FYLUNE_API_KEY: "${FYLUNE_API_KEY:-}"
+      TELEGRAM_DEFAULT_CHAT_ID: "${TELEGRAM_DEFAULT_CHAT_ID:-}"
 
   # Optional 2 GB public Bot API relay (start with: docker compose --profile full up -d)
   telegram-bot-api:

@@ -7,6 +7,7 @@ import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import { defineConfig, loadEnv, type Plugin } from 'vite'
 import {
+  DELETE as handleRawDelete,
   GET as handleRawGet,
   HEAD as handleRawHead,
   OPTIONS as handleRawOptions,
@@ -36,15 +37,28 @@ function createCdnRelayPlugin(): Plugin {
     if (env.TELEGRAM_SEAL_SECRET && !process.env.TELEGRAM_SEAL_SECRET) {
       process.env.TELEGRAM_SEAL_SECRET = env.TELEGRAM_SEAL_SECRET
     }
+    if (env.FYLUNE_API_KEY && !process.env.FYLUNE_API_KEY) {
+      process.env.FYLUNE_API_KEY = env.FYLUNE_API_KEY
+    }
+    if (env.TELEGRAM_DEFAULT_CHAT_ID && !process.env.TELEGRAM_DEFAULT_CHAT_ID) {
+      process.env.TELEGRAM_DEFAULT_CHAT_ID = env.TELEGRAM_DEFAULT_CHAT_ID
+    }
 
     middlewares.use((req, res, next) => {
       const rawUrl = req.url ?? '/'
       let targetUrl: URL | null = null
+      let isUploadRoute = false
 
       try {
         const parsed = new URL(rawUrl, `http://${req.headers.host || 'localhost'}`)
         if (parsed.pathname === '/api/raw') {
           targetUrl = parsed
+        } else if (
+          parsed.pathname === '/api/v1/files' ||
+          parsed.pathname.startsWith('/api/v1/files/')
+        ) {
+          targetUrl = parsed
+          isUploadRoute = true
         } else if (parsed.pathname.startsWith('/cdn/')) {
           const parts = parsed.pathname.slice('/cdn/'.length).split('/')
           if (parts.length >= 3 && parts[0] && parts[1]) {
@@ -71,10 +85,11 @@ function createCdnRelayPlugin(): Plugin {
         req.method !== 'GET' &&
         req.method !== 'HEAD' &&
         req.method !== 'POST' &&
+        req.method !== 'DELETE' &&
         req.method !== 'OPTIONS'
       ) {
         res.statusCode = 405
-        res.setHeader('Allow', 'GET, HEAD, POST, OPTIONS')
+        res.setHeader('Allow', 'GET, HEAD, POST, DELETE, OPTIONS')
         res.setHeader('Content-Type', 'application/json')
         res.end(JSON.stringify({ ok: false, error: 'Method Not Allowed' }))
         return
@@ -88,8 +103,15 @@ function createCdnRelayPlugin(): Plugin {
             else if (Array.isArray(v)) headers.set(k, v.join(', '))
           }
 
-          let bodyText: string | undefined
-          if (req.method === 'POST') {
+          let requestInit: RequestInit & { duplex?: 'half' }
+          if (req.method === 'POST' && isUploadRoute) {
+            requestInit = {
+              method: req.method,
+              headers,
+              body: Readable.toWeb(req) as unknown as BodyInit,
+              duplex: 'half',
+            }
+          } else if (req.method === 'POST') {
             const chunks: Buffer[] = []
             let total = 0
             for await (const chunk of req) {
@@ -103,14 +125,19 @@ function createCdnRelayPlugin(): Plugin {
               }
               chunks.push(buf)
             }
-            bodyText = Buffer.concat(chunks).toString('utf8')
+            requestInit = {
+              method: req.method,
+              headers,
+              body: Buffer.concat(chunks).toString('utf8'),
+            }
+          } else {
+            requestInit = {
+              method: req.method,
+              headers,
+            }
           }
 
-          const webReq = new Request(targetUrl.toString(), {
-            method: req.method,
-            headers,
-            ...(bodyText !== undefined ? { body: bodyText } : {}),
-          })
+          const webReq = new Request(targetUrl.toString(), requestInit)
           const webResponse =
             req.method === 'OPTIONS'
               ? handleRawOptions()
@@ -118,7 +145,9 @@ function createCdnRelayPlugin(): Plugin {
                 ? await handleRawHead(webReq)
                 : req.method === 'POST'
                   ? await handleRawPost(webReq)
-                  : await handleRawGet(webReq)
+                  : req.method === 'DELETE'
+                    ? await handleRawDelete(webReq)
+                    : await handleRawGet(webReq)
 
           res.statusCode = webResponse.status
           webResponse.headers.forEach((value, key) => {

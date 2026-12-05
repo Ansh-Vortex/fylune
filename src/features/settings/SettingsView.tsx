@@ -19,6 +19,7 @@ import {
   RefreshCw,
   ShieldAlert,
   Sun,
+  Terminal,
   Trash2,
 } from 'lucide-react'
 import { motion } from 'motion/react'
@@ -124,6 +125,11 @@ export function SettingsView() {
   const [loadingShares, setLoadingShares] = React.useState(false)
   const [revokingShareId, setRevokingShareId] = React.useState<number | null>(null)
   const [sealedTokenForLinks, setSealedTokenForLinks] = React.useState<string | null>(null)
+  const [apiKeyValue, setApiKeyValue] = React.useState('')
+  const [showApiKey, setShowApiKey] = React.useState(false)
+  const [mintingApiKey, setMintingApiKey] = React.useState(false)
+  const [apiTargetFolderId, setApiTargetFolderId] = React.useState<string>('root')
+  const [apiSnippetLang, setApiSnippetLang] = React.useState<'curl' | 'js' | 'python'>('curl')
 
   React.useEffect(() => {
     let active = true
@@ -332,6 +338,60 @@ export function SettingsView() {
       baseUrl: hostingRelayUrl || undefined,
     }).url
   }
+
+  const activeFolders = React.useMemo(
+    () => items.filter((i) => !i.trashed && i.category === 'folder'),
+    [items],
+  )
+
+  const handleMintApiKey = async () => {
+    if (!botToken.trim()) {
+      toast.error('Save your @BotFather token above first.')
+      return
+    }
+    if (!storageTarget || storageTarget.peerId === 'me') {
+      toast.error('Switch your storage target to a Channel or Group first.')
+      return
+    }
+    setMintingApiKey(true)
+    try {
+      const chatId = storageTarget.username ? `@${storageTarget.username}` : String(storageTarget.peerId)
+      const res = await verifyAndSealBotToken({
+        botToken,
+        checkChatId: chatId,
+        mintApiKey: true,
+        baseUrl: hostingRelayUrl,
+      })
+      if (!res.apiKey) {
+        throw new Error('Relay did not return an API key.')
+      }
+      setApiKeyValue(res.apiKey)
+      toast.success(`Generated storage API key scoped to "${storageTarget.title}"`)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Unable to generate API key.')
+    } finally {
+      setMintingApiKey(false)
+    }
+  }
+
+  const apiBaseOrigin = normalizeHostingOrigin(hostingRelayUrl) || 'https://your-fylune-host'
+  const apiEndpoint = `${apiBaseOrigin}/api/v1/files`
+  const displayKey = apiKeyValue || 'fylune_k1.<generate_key_above>'
+  const apiCodeSnippet = React.useMemo(() => {
+    const folderArgCurl =
+      apiTargetFolderId !== 'root' ? ` \\\n  -F "folder_id=${apiTargetFolderId}"` : ''
+    if (apiSnippetLang === 'curl') {
+      return `curl -X POST "${apiEndpoint}" \\\n  -H "Authorization: Bearer ${displayKey}" \\\n  -F "file=@./video.mp4"${folderArgCurl}`
+    }
+    if (apiSnippetLang === 'js') {
+      const folderLine =
+        apiTargetFolderId !== 'root' ? `\nform.append('folder_id', '${apiTargetFolderId}');` : ''
+      return `const form = new FormData();\nform.append('file', fileInput.files[0]);${folderLine}\n\nconst res = await fetch('${apiEndpoint}', {\n  method: 'POST',\n  headers: { Authorization: 'Bearer ${displayKey}' },\n  body: form,\n});\nconst data = await res.json(); // { cdnUrl, shareUrl, messageId }`
+    }
+    const folderPy =
+      apiTargetFolderId !== 'root' ? `, data={"folder_id": "${apiTargetFolderId}"}` : ''
+    return `import requests\n\nres = requests.post(\n    "${apiEndpoint}",\n    headers={"Authorization": "Bearer ${displayKey}"},\n    files={"file": open("video.mp4", "rb")}${folderPy},\n)\nprint(res.json())  # {"ok": True, "cdnUrl": ..., "shareUrl": ...}`
+  }, [apiEndpoint, apiSnippetLang, apiTargetFolderId, displayKey])
 
   const handleRemovePasscode = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -711,6 +771,139 @@ export function SettingsView() {
                   })}
                 </div>
               ) : null}
+            </div>
+
+            <div className="space-y-3 p-4">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-border bg-surface-subtle text-foreground">
+                    <Terminal className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0 space-y-1">
+                    <p className="text-[13.5px] font-medium text-foreground">
+                      Developer Storage API (/api/v1/files)
+                    </p>
+                    <p className="text-[12px] leading-relaxed text-muted-foreground">
+                      Upload videos, images, or archives directly from scripts, backends, or
+                      external apps into your Fylune drive. Files appear automatically on next sync
+                      (up to <strong className="text-foreground">50 MB</strong>,{' '}
+                      <strong className="text-foreground">2 GB</strong> via Docker{' '}
+                      <code className="font-mono text-foreground">--profile full</code>, or{' '}
+                      <strong className="text-foreground">4.5 MB</strong> on Vercel Serverless).
+                    </p>
+                  </div>
+                </div>
+
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={
+                    mintingApiKey ||
+                    !botToken.trim() ||
+                    !storageTarget ||
+                    storageTarget.peerId === 'me'
+                  }
+                  onClick={() => void handleMintApiKey()}
+                >
+                  {mintingApiKey ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <KeyRound className="h-3.5 w-3.5" />
+                  )}
+                  Generate API key
+                </Button>
+              </div>
+
+              {apiKeyValue && (
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                  <div className="relative flex-1">
+                    <Input
+                      readOnly
+                      type={showApiKey ? 'text' : 'password'}
+                      value={apiKeyValue}
+                      className="pr-9 font-mono text-[12px]"
+                    />
+                    <button
+                      type="button"
+                      aria-label={showApiKey ? 'Hide API key' : 'Show API key'}
+                      onClick={() => setShowApiKey((s) => !s)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer"
+                    >
+                      {showApiKey ? (
+                        <EyeOff className="h-3.5 w-3.5" />
+                      ) : (
+                        <Eye className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      void navigator.clipboard.writeText(apiKeyValue)
+                      toast.success('Copied Fylune Storage API key')
+                    }}
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                    Copy key
+                  </Button>
+                </div>
+              )}
+
+              <div className="space-y-2 rounded-lg border border-border bg-surface-subtle/50 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1">
+                    {(['curl', 'js', 'python'] as const).map((lang) => (
+                      <Button
+                        key={lang}
+                        type="button"
+                        size="sm"
+                        variant={apiSnippetLang === lang ? 'secondary' : 'ghost'}
+                        onClick={() => setApiSnippetLang(lang)}
+                        className="h-7 px-2.5 text-[11.5px]"
+                      >
+                        {lang === 'curl' ? 'cURL' : lang === 'js' ? 'JavaScript' : 'Python'}
+                      </Button>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <Select value={apiTargetFolderId} onValueChange={setApiTargetFolderId}>
+                      <SelectTrigger className="h-7 w-[170px] bg-background text-[11.5px]">
+                        <SelectValue placeholder="Destination folder" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="root">My Files (Root)</SelectItem>
+                        {activeFolders.map((folder) => (
+                          <SelectItem key={folder.id} value={folder.id}>
+                            Folder: {folder.name}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        void navigator.clipboard.writeText(apiCodeSnippet)
+                        toast.success('Copied API snippet')
+                      }}
+                      className="h-7 px-2.5 text-[11.5px]"
+                    >
+                      <Copy className="h-3 w-3" />
+                      Copy
+                    </Button>
+                  </div>
+                </div>
+
+                <pre className="overflow-x-auto rounded-md border border-border-subtle bg-background p-2.5 font-mono text-[11.5px] leading-relaxed text-foreground">
+                  {apiCodeSnippet}
+                </pre>
+              </div>
             </div>
           </div>
         </section>

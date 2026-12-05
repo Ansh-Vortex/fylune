@@ -18,8 +18,11 @@ declare const process:
 
 const DEFAULT_BOT_API_BASE = 'https://api.telegram.org'
 const OFFICIAL_BOT_MAX_BYTES = 20 * 1024 * 1024
+const OFFICIAL_BOT_UPLOAD_MAX_BYTES = 50 * 1024 * 1024
 const SELF_HOSTED_BOT_MAX_BYTES = 2 * 1024 * 1024 * 1024
 const BOT_TOKEN_RE = /^\d{5,}:[A-Za-z0-9_-]{20,}$/
+const CHAT_ID_RE = /^(-?\d+|@[a-zA-Z0-9_]{5,})$/
+const API_KEY_PREFIX = 'fylune_k1.'
 
 interface TgFileMeta {
   file_id: string
@@ -109,8 +112,9 @@ function getEnv(key: string): string {
 function corsHeaders(extra?: Record<string, string>): Headers {
   const headers = new Headers({
     'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET, HEAD, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Range, X-Fylune-Bot-Token',
+    'Access-Control-Allow-Methods': 'GET, HEAD, POST, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers':
+      'Content-Type, Range, Authorization, X-Fylune-Bot-Token, X-Fylune-Api-Key, X-File-Name',
     'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Accept-Ranges, Content-Disposition',
     'Cross-Origin-Resource-Policy': 'cross-origin',
     'X-Content-Type-Options': 'nosniff',
@@ -198,7 +202,13 @@ async function deriveSealKey(secret: string): Promise<CryptoKey> {
   ])
 }
 
-async function sealBotPayload(payload: { t: string; c?: string }): Promise<{
+interface SealedBotPayload {
+  t: string
+  c?: string
+  u?: 1
+}
+
+async function sealBotPayload(payload: SealedBotPayload): Promise<{
   sealedToken: string
   encrypted: boolean
 }> {
@@ -223,7 +233,7 @@ async function sealBotPayload(payload: { t: string; c?: string }): Promise<{
   }
 }
 
-async function unsealBotPayload(sealed: string): Promise<{ t: string; c?: string } | null> {
+async function unsealBotPayload(sealed: string): Promise<SealedBotPayload | null> {
   try {
     let rawJson = ''
     if (sealed.startsWith('s1.')) {
@@ -246,15 +256,16 @@ async function unsealBotPayload(sealed: string): Promise<{ t: string; c?: string
       return null
     }
 
-    const parsed = JSON.parse(rawJson) as { t?: unknown; c?: unknown }
+    const parsed = JSON.parse(rawJson) as { t?: unknown; c?: unknown; u?: unknown }
     if (!parsed || typeof parsed.t !== 'string' || !BOT_TOKEN_RE.test(parsed.t.trim())) {
       return null
     }
     return {
       t: parsed.t.trim(),
-      ...(typeof parsed.c === 'string' && /^(-?\d+|@[a-zA-Z0-9_]{5,})$/.test(parsed.c.trim())
+      ...(typeof parsed.c === 'string' && CHAT_ID_RE.test(parsed.c.trim())
         ? { c: parsed.c.trim() }
         : {}),
+      ...(parsed.u === 1 ? { u: 1 as const } : {}),
     }
   } catch {
     return null
@@ -640,7 +651,403 @@ export async function HEAD(request: Request): Promise<Response> {
   return handleMediaRequest(request, true)
 }
 
+function isApiFilesRoute(url: URL): boolean {
+  return (
+    url.pathname === '/api/v1/files' ||
+    url.pathname.startsWith('/api/v1/files/') ||
+    url.searchParams.get('v1') === 'files'
+  )
+}
+
+function constantTimeMatch(a: string, b: string): boolean {
+  if (!a || !b || a.length !== b.length) return false
+  let diff = 0
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i)
+  }
+  return diff === 0
+}
+
+function isChatAllowedByEnv(chatId: string): boolean {
+  const allowedChatsEnv = getEnv('TELEGRAM_ALLOWED_CHAT_IDS')
+  if (!allowedChatsEnv) return true
+  const allowedSet = new Set(
+    allowedChatsEnv
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
+  )
+  return allowedSet.size === 0 || allowedSet.has(chatId)
+}
+
+function extractApiCredential(request: Request): string {
+  const auth = request.headers.get('authorization')?.trim() ?? ''
+  if (auth.toLowerCase().startsWith('bearer ')) {
+    return auth.slice(7).trim()
+  }
+  return request.headers.get('x-fylune-api-key')?.trim() ?? ''
+}
+
+async function resolveStorageApiAuth(
+  request: Request,
+  requestedChatId?: string,
+): Promise<
+  | { ok: true; botToken: string; chatId: string; isUserKey: boolean; botApiBase: string }
+  | { ok: false; response: Response }
+> {
+  const customBase = getEnv('TELEGRAM_BOT_API_URL').replace(/\/+$/, '')
+  const botApiBase = customBase || DEFAULT_BOT_API_BASE
+  const rawCredential = extractApiCredential(request)
+
+  if (!rawCredential) {
+    return {
+      ok: false,
+      response: jsonResponse(401, {
+        ok: false,
+        error: 'Missing API key. Pass Authorization: Bearer <fylune_k1_or_server_key>.',
+      }),
+    }
+  }
+
+  // Case 1: Account-scoped API key generated inside Fylune Settings (fylune_k1.<sealed>)
+  if (rawCredential.startsWith(API_KEY_PREFIX)) {
+    const payload = await unsealBotPayload(rawCredential.slice(API_KEY_PREFIX.length))
+    if (!payload || payload.u !== 1 || !payload.c) {
+      return {
+        ok: false,
+        response: jsonResponse(401, {
+          ok: false,
+          error: 'Invalid, expired, or read-only Fylune API key.',
+        }),
+      }
+    }
+    if (requestedChatId && requestedChatId !== payload.c) {
+      return {
+        ok: false,
+        response: jsonResponse(403, {
+          ok: false,
+          error: 'This API key is scoped strictly to a different Telegram channel.',
+        }),
+      }
+    }
+    if (!isChatAllowedByEnv(payload.c)) {
+      return {
+        ok: false,
+        response: jsonResponse(403, {
+          ok: false,
+          error: 'This chat ID is not permitted by TELEGRAM_ALLOWED_CHAT_IDS.',
+        }),
+      }
+    }
+    return { ok: true, botToken: payload.t, chatId: payload.c, isUserKey: true, botApiBase }
+  }
+
+  // Case 2: Static server API key via FYLUNE_API_KEY + TELEGRAM_BOT_TOKEN
+  const serverApiKey = getEnv('FYLUNE_API_KEY')
+  const serverBotToken = getEnv('TELEGRAM_BOT_TOKEN')
+  if (!serverApiKey || !constantTimeMatch(rawCredential, serverApiKey)) {
+    return {
+      ok: false,
+      response: jsonResponse(401, {
+        ok: false,
+        error: 'Unauthorized API key.',
+      }),
+    }
+  }
+  if (!serverBotToken) {
+    return {
+      ok: false,
+      response: jsonResponse(503, {
+        ok: false,
+        error: 'Server API key validated, but TELEGRAM_BOT_TOKEN is not configured.',
+      }),
+    }
+  }
+
+  const resolvedChatId =
+    requestedChatId || getEnv('TELEGRAM_DEFAULT_CHAT_ID') || getEnv('TELEGRAM_CACHE_CHAT_ID')
+  if (!CHAT_ID_RE.test(resolvedChatId)) {
+    return {
+      ok: false,
+      response: jsonResponse(400, {
+        ok: false,
+        error:
+          'Provide target chat_id (-100...) in query/form or set TELEGRAM_DEFAULT_CHAT_ID on server.',
+      }),
+    }
+  }
+  if (!isChatAllowedByEnv(resolvedChatId)) {
+    return {
+      ok: false,
+      response: jsonResponse(403, {
+        ok: false,
+        error: 'This chat ID is not permitted by TELEGRAM_ALLOWED_CHAT_IDS.',
+      }),
+    }
+  }
+  return {
+    ok: true,
+    botToken: serverBotToken,
+    chatId: resolvedChatId,
+    isUserKey: false,
+    botApiBase,
+  }
+}
+
+async function encodeSingleFileShareToken(params: {
+  chatId: string
+  msgId: number
+  fileName: string
+  size: number
+  mimeType: string
+  bt?: string
+}): Promise<string> {
+  const bundleJson = JSON.stringify({
+    v: 1,
+    t: params.fileName,
+    c: params.chatId,
+    ...(params.bt ? { bt: params.bt } : {}),
+    d: Date.now(),
+    f: [{ id: params.msgId, n: params.fileName, s: params.size, m: params.mimeType }],
+  })
+  const inputBytes = new TextEncoder().encode(bundleJson)
+
+  if (typeof CompressionStream === 'function') {
+    const cs = new CompressionStream('deflate')
+    const writer = cs.writable.getWriter()
+    await writer.write(inputBytes)
+    await writer.close()
+    const compressedBuf = await new Response(cs.readable).arrayBuffer()
+    return bytesToBase64Url(new Uint8Array(compressedBuf))
+  }
+  return ''
+}
+
+function getRequestPublicOrigin(request: Request, url: URL): string {
+  const proto = request.headers.get('x-forwarded-proto')?.split(',')[0]?.trim()
+  const host = request.headers.get('x-forwarded-host')?.split(',')[0]?.trim()
+  if (proto && host) return `${proto}://${host}`
+  return url.origin
+}
+
+async function handleApiFilesUpload(request: Request, url: URL): Promise<Response> {
+  const customBase = getEnv('TELEGRAM_BOT_API_URL').replace(/\/+$/, '')
+  const maxUploadBytes = customBase ? SELF_HOSTED_BOT_MAX_BYTES : OFFICIAL_BOT_UPLOAD_MAX_BYTES
+  const contentLenRaw = Number(request.headers.get('content-length') ?? '0')
+  if (Number.isFinite(contentLenRaw) && contentLenRaw > maxUploadBytes + 1024 * 1024) {
+    return jsonResponse(413, {
+      ok: false,
+      error: `Upload exceeds relay limit of ${Math.round(maxUploadBytes / (1024 * 1024))} MB.`,
+    })
+  }
+
+  const contentType = request.headers.get('content-type')?.toLowerCase() ?? ''
+  let fileBlob: Blob
+  let fileName: string
+  let fileMime: string
+  let formChatId = ''
+  let folderId = ''
+  let userCaption = ''
+
+  if (contentType.includes('multipart/form-data')) {
+    let form: FormData
+    try {
+      form = await request.formData()
+    } catch {
+      return jsonResponse(400, { ok: false, error: 'Malformed multipart/form-data payload.' })
+    }
+    const candidate = form.get('file') ?? form.get('document') ?? form.get('media')
+    if (!candidate || typeof candidate === 'string') {
+      return jsonResponse(400, {
+        ok: false,
+        error: 'Missing multipart file field ("file", "document", or "media").',
+      })
+    }
+    fileBlob = candidate
+    fileName =
+      url.searchParams.get('name')?.trim() ||
+      candidate.name?.trim() ||
+      request.headers.get('x-file-name')?.trim() ||
+      'upload.bin'
+    fileMime = candidate.type || inferMimeType(undefined, fileName)
+    const rawChat = form.get('chat_id')
+    const rawFolder = form.get('folder_id') ?? form.get('folder')
+    const rawCap = form.get('caption')
+    if (typeof rawChat === 'string') formChatId = rawChat.trim()
+    if (typeof rawFolder === 'string') folderId = rawFolder.trim()
+    if (typeof rawCap === 'string') userCaption = rawCap.trim()
+  } else {
+    const rawBlob = await request.blob()
+    if (rawBlob.size === 0) {
+      return jsonResponse(400, {
+        ok: false,
+        error: 'Empty upload body. Send multipart/form-data or raw bytes with ?name=filename.',
+      })
+    }
+    fileBlob = rawBlob
+    fileName =
+      url.searchParams.get('name')?.trim() ||
+      request.headers.get('x-file-name')?.trim() ||
+      `upload-${Date.now()}.bin`
+    fileMime =
+      (contentType && contentType !== 'application/octet-stream'
+        ? contentType.split(';')[0]?.trim()
+        : '') || inferMimeType(undefined, fileName)
+  }
+
+  if (fileBlob.size > maxUploadBytes) {
+    return jsonResponse(413, {
+      ok: false,
+      error: `File size (${fileBlob.size} bytes) exceeds Telegram Bot upload limit (${maxUploadBytes} bytes).`,
+    })
+  }
+
+  const queryChatId = url.searchParams.get('chat_id')?.trim() ?? ''
+  const auth = await resolveStorageApiAuth(request, formChatId || queryChatId || undefined)
+  if ('response' in auth) return auth.response
+
+  folderId = folderId || url.searchParams.get('folder_id')?.trim() || url.searchParams.get('folder')?.trim() || ''
+  if (folderId && !/^[A-Za-z0-9_-]{3,80}$/.test(folderId)) {
+    return jsonResponse(400, { ok: false, error: 'Invalid folder_id format.' })
+  }
+  userCaption = userCaption || url.searchParams.get('caption')?.trim() || ''
+
+  const cleanFileName = fileName.replace(/[\\/\r\n\0]+/g, '_').trim() || 'upload.bin'
+  const tgForm = new FormData()
+  tgForm.append('chat_id', auth.chatId)
+  tgForm.append('disable_content_type_detection', 'true')
+  tgForm.append(
+    'document',
+    new File([fileBlob], cleanFileName, { type: fileMime || 'application/octet-stream' }),
+  )
+
+  const combinedCaption = folderId
+    ? `#fylune_folder:${folderId}${userCaption ? `\n${userCaption}` : ''}`
+    : userCaption
+  if (combinedCaption) {
+    tgForm.append('caption', combinedCaption.slice(0, 1024))
+  }
+
+  let tgRes: TgApiResult<TgMessagePayload>
+  try {
+    const upstream = await fetch(`${auth.botApiBase}/bot${auth.botToken}/sendDocument`, {
+      method: 'POST',
+      body: tgForm,
+    })
+    tgRes = (await upstream.json()) as TgApiResult<TgMessagePayload>
+  } catch (err) {
+    return jsonResponse(502, {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to upload file to Telegram Bot API.',
+    })
+  }
+
+  if (!tgRes.ok || !tgRes.result) {
+    return jsonResponse(tgRes.error_code === 400 ? 400 : 502, {
+      ok: false,
+      error: tgRes.description || 'Telegram Bot API rejected the upload.',
+    })
+  }
+
+  const msgId = tgRes.result.message_id
+  const media = extractMediaFromMessage(tgRes.result)
+  const finalSize = media?.file_size ?? fileBlob.size
+  const finalMime = inferMimeType(media?.mime_type ?? fileMime, cleanFileName)
+
+  let readOnlyBt: string | undefined
+  if (auth.isUserKey) {
+    const ro = await sealBotPayload({ t: auth.botToken })
+    readOnlyBt = ro.sealedToken
+  }
+
+  const origin = getRequestPublicOrigin(request, url)
+  const cdnBase = `${origin}/cdn/${encodeURIComponent(auth.chatId)}/${msgId}/${encodeURIComponent(cleanFileName)}`
+  const cdnParams = new URLSearchParams()
+  if (readOnlyBt) cdnParams.set('bt', readOnlyBt)
+  const cdnQs = cdnParams.toString()
+  const cdnUrl = cdnQs ? `${cdnBase}?${cdnQs}` : cdnBase
+  cdnParams.set('download', '1')
+  const downloadUrl = `${cdnBase}?${cdnParams.toString()}`
+
+  const shareToken = await encodeSingleFileShareToken({
+    chatId: auth.chatId,
+    msgId,
+    fileName: cleanFileName,
+    size: finalSize,
+    mimeType: finalMime,
+    bt: readOnlyBt,
+  })
+  const shareUrl = shareToken ? `${origin}/s/${shareToken}` : null
+
+  return jsonResponse(201, {
+    ok: true,
+    messageId: msgId,
+    chatId: auth.chatId,
+    fileName: cleanFileName,
+    mimeType: finalMime,
+    size: finalSize,
+    ...(folderId ? { folderId } : {}),
+    cdnUrl,
+    downloadUrl,
+    ...(shareUrl ? { shareUrl } : {}),
+  })
+}
+
+export async function DELETE(request: Request): Promise<Response> {
+  let url: URL
+  try {
+    url = new URL(request.url)
+  } catch {
+    return jsonResponse(400, { ok: false, error: 'Malformed request URL.' })
+  }
+
+  if (!isApiFilesRoute(url)) {
+    return jsonResponse(404, { ok: false, error: 'DELETE is only supported on /api/v1/files.' })
+  }
+
+  const pathPart = url.pathname.startsWith('/api/v1/files/')
+    ? url.pathname.slice('/api/v1/files/'.length).split('/').filter(Boolean)[0] ?? ''
+    : ''
+  const msgIdRaw = (pathPart || url.searchParams.get('msg_id')?.trim()) ?? ''
+  if (!/^\d+$/.test(msgIdRaw)) {
+    return jsonResponse(400, { ok: false, error: 'Provide a numeric message ID (/api/v1/files/:msgId).' })
+  }
+
+  const queryChatId = url.searchParams.get('chat_id')?.trim() ?? ''
+  const auth = await resolveStorageApiAuth(request, queryChatId || undefined)
+  if ('response' in auth) return auth.response
+
+  const messageId = Number(msgIdRaw)
+  const delRes = await callTelegramBot<boolean>(auth.botApiBase, auth.botToken, 'deleteMessage', {
+    chat_id: auth.chatId,
+    message_id: messageId,
+  })
+  if (!delRes.ok) {
+    return jsonResponse(delRes.error_code === 400 ? 404 : 502, {
+      ok: false,
+      error: delRes.description || 'Unable to delete file message from Telegram.',
+    })
+  }
+
+  return jsonResponse(200, {
+    ok: true,
+    chatId: auth.chatId,
+    messageId,
+  })
+}
+
 export async function POST(request: Request): Promise<Response> {
+  let reqUrl: URL
+  try {
+    reqUrl = new URL(request.url)
+  } catch {
+    return jsonResponse(400, { ok: false, error: 'Malformed request URL.' })
+  }
+
+  if (isApiFilesRoute(reqUrl)) {
+    return handleApiFilesUpload(request, reqUrl)
+  }
+
   try {
     const rawBody = await request.text()
     if (rawBody.length > 32 * 1024) {
@@ -650,6 +1057,7 @@ export async function POST(request: Request): Promise<Response> {
       botToken?: unknown
       cacheChatId?: unknown
       checkChatId?: unknown
+      mintApiKey?: unknown
     }
     const rawToken = typeof parsed.botToken === 'string' ? parsed.botToken.trim() : ''
     if (!BOT_TOKEN_RE.test(rawToken)) {
@@ -707,6 +1115,32 @@ export async function POST(request: Request): Promise<Response> {
         ? parsed.cacheChatId.trim()
         : undefined
 
+    const mintApiKey = parsed.mintApiKey === true
+    let apiKey: string | null = null
+    if (mintApiKey) {
+      const targetScopeChat = checkChatId && CHAT_ID_RE.test(checkChatId) ? checkChatId : cacheChatId
+      if (!targetScopeChat) {
+        return jsonResponse(400, {
+          ok: false,
+          error: 'Select a Telegram Channel or Group storage target before generating an API key.',
+        })
+      }
+      if (canAccessChat === false) {
+        return jsonResponse(400, {
+          ok: false,
+          error:
+            chatAccessError ||
+            'Bot must be an Administrator of the target channel/group to generate an API key.',
+        })
+      }
+      const keySealed = await sealBotPayload({
+        t: rawToken,
+        c: targetScopeChat,
+        u: 1,
+      })
+      apiKey = `${API_KEY_PREFIX}${keySealed.sealedToken}`
+    }
+
     const sealed = await sealBotPayload({
       t: rawToken,
       ...(cacheChatId ? { c: cacheChatId } : {}),
@@ -722,6 +1156,7 @@ export async function POST(request: Request): Promise<Response> {
       canAccessChat,
       chatAccessError,
       sealedToken: sealed.sealedToken,
+      ...(apiKey ? { apiKey } : {}),
       encrypted: sealed.encrypted,
     })
   } catch {

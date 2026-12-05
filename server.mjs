@@ -65,15 +65,16 @@ function setSecurityHeaders(res) {
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
 }
 
-async function handleRelayRequest(req, res, targetUrl) {
+async function handleRelayRequest(req, res, targetUrl, isUploadRoute = false) {
   if (
     req.method !== 'GET' &&
     req.method !== 'HEAD' &&
     req.method !== 'POST' &&
+    req.method !== 'DELETE' &&
     req.method !== 'OPTIONS'
   ) {
     res.statusCode = 405
-    res.setHeader('Allow', 'GET, HEAD, POST, OPTIONS')
+    res.setHeader('Allow', 'GET, HEAD, POST, DELETE, OPTIONS')
     res.setHeader('Content-Type', 'application/json')
     res.end(JSON.stringify({ ok: false, error: 'Method Not Allowed' }))
     return
@@ -86,8 +87,15 @@ async function handleRelayRequest(req, res, targetUrl) {
       else if (Array.isArray(v)) headers.set(k, v.join(', '))
     }
 
-    let bodyText
-    if (req.method === 'POST') {
+    let requestInit
+    if (req.method === 'POST' && isUploadRoute) {
+      requestInit = {
+        method: req.method,
+        headers,
+        body: Readable.toWeb(req),
+        duplex: 'half',
+      }
+    } else if (req.method === 'POST') {
       const chunks = []
       let total = 0
       for await (const chunk of req) {
@@ -101,14 +109,19 @@ async function handleRelayRequest(req, res, targetUrl) {
         }
         chunks.push(buf)
       }
-      bodyText = Buffer.concat(chunks).toString('utf8')
+      requestInit = {
+        method: req.method,
+        headers,
+        body: Buffer.concat(chunks).toString('utf8'),
+      }
+    } else {
+      requestInit = {
+        method: req.method,
+        headers,
+      }
     }
 
-    const webReq = new Request(targetUrl.toString(), {
-      method: req.method,
-      headers,
-      ...(bodyText !== undefined ? { body: bodyText } : {}),
-    })
+    const webReq = new Request(targetUrl.toString(), requestInit)
     const webRes =
       req.method === 'OPTIONS'
         ? relay.OPTIONS()
@@ -116,7 +129,9 @@ async function handleRelayRequest(req, res, targetUrl) {
           ? await relay.HEAD(webReq)
           : req.method === 'POST'
             ? await relay.POST(webReq)
-            : await relay.GET(webReq)
+            : req.method === 'DELETE'
+              ? await relay.DELETE(webReq)
+              : await relay.GET(webReq)
 
     res.statusCode = webRes.status
     webRes.headers.forEach((value, key) => {
@@ -186,10 +201,17 @@ const server = http.createServer((req, res) => {
     return
   }
 
-  // Relay routes: /api/raw and /cdn/:chatId/:msgId/:fileName
+  // Relay routes: /api/raw, /api/v1/files, and /cdn/:chatId/:msgId/:fileName
   let relayUrl = null
+  let isUploadRoute = false
   if (parsed.pathname === '/api/raw') {
     relayUrl = parsed
+  } else if (
+    parsed.pathname === '/api/v1/files' ||
+    parsed.pathname.startsWith('/api/v1/files/')
+  ) {
+    relayUrl = parsed
+    isUploadRoute = true
   } else if (parsed.pathname.startsWith('/cdn/')) {
     const parts = parsed.pathname.slice('/cdn/'.length).split('/')
     if (parts.length >= 3 && parts[0] && parts[1]) {
@@ -209,7 +231,7 @@ const server = http.createServer((req, res) => {
   }
 
   if (relayUrl) {
-    void handleRelayRequest(req, res, relayUrl)
+    void handleRelayRequest(req, res, relayUrl, isUploadRoute)
     return
   }
 
