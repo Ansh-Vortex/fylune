@@ -50,7 +50,7 @@
     "@radix-ui/react-tooltip": "^1.4.1",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
-    "fflate": "^0.8.3",
+    "fflate": "^0.8.4",
     "lucide-react": "^1.87.0",
     "motion": "^14.14.0",
     "qrcode": "^1.5.4",
