@@ -15,7 +15,7 @@
 </p>
 
 <p>
-  <a href="package.json"><img src="https://img.shields.io/badge/Release-v0.1.0-18181b?style=for-the-badge&logo=github&logoColor=white" alt="Release v0.1.0" /></a>
+  <a href="package.json"><img src="https://img.shields.io/badge/Release-v0.2.0-18181b?style=for-the-badge&logo=github&logoColor=white" alt="Release v0.2.0" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-18181b?style=for-the-badge" alt="MIT License" /></a>
   <a href="docs/ARCHITECTURE.md"><img src="https://img.shields.io/badge/MTProto-Direct_Browser-26A5E4?style=for-the-badge&logo=telegram&logoColor=white" alt="Direct Browser MTProto" /></a>
   <a href="docs/ARCHITECTURE.md"><img src="https://img.shields.io/badge/Database-Zero_Backend-10B981?style=for-the-badge" alt="Zero Backend Database" /></a>

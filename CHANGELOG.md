@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-13
+
 ### Added
 - **Full CRUD REST Storage API & OpenAPI 3.1 Schema (`/api/v1/files/:msgId` & `/api/v1/openapi.json`)**: Authenticated `GET` and `HEAD /api/v1/files/:msgId` downloads with HTTP `206` Byte Range streaming, `?download=1` attachment disposition, `?meta=1` JSON file inspection, `apiUrl` field in `201` upload responses, and live OpenAPI 3.1 specification at `GET /api/v1/openapi.json` routed across Vercel, Vite dev middleware, and `server.mjs`.
 - **Transfer Queue Retry & Browser Tab Progress**: Failed or cancelled uploads, downloads, and ZIP archives retain one-click **Retry** / **Retry All** and dismiss actions (`useTransferStore`, `TransferQueueDrawer`), while active transfers stream live aggregate percentage & speed updates to the browser tab title (`document.title`) and restore it automatically on completion.
