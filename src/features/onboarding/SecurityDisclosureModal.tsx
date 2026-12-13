@@ -1,3 +1,4 @@
+import type { RefObject } from 'react'
 import { ShieldAlert, Database, GlobeLock, KeyRound } from 'lucide-react'
 import {
   Dialog,
@@ -10,12 +11,27 @@ import {
 interface SecurityDisclosureModalProps {
   open: boolean
   onOpenChange: (open: boolean) => void
+  /** Element to focus when the dialog closes; it is opened without a DialogTrigger. */
+  returnFocusRef?: RefObject<HTMLElement | null>
 }
 
-export function SecurityDisclosureModal({ open, onOpenChange }: SecurityDisclosureModalProps) {
+export function SecurityDisclosureModal({
+  open,
+  onOpenChange,
+  returnFocusRef,
+}: SecurityDisclosureModalProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-xl">
+      <DialogContent
+        className="max-w-xl"
+        onCloseAutoFocus={(event) => {
+          const opener = returnFocusRef?.current
+          if (opener?.isConnected) {
+            event.preventDefault()
+            opener.focus()
+          }
+        }}
+      >
         <DialogHeader>
           <DialogTitle>Client Architecture, Permissions & Browser Risks</DialogTitle>
           <DialogDescription>

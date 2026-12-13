@@ -385,6 +385,15 @@ function PublicPreviewDialog({
 
 export function PublicShareView({ token, onExitToApp }: PublicShareViewProps) {
   const { resolvedTheme, setTheme } = useTheme()
+
+  // Share pages hold users' files: keep them out of search results.
+  React.useEffect(() => {
+    const meta = document.createElement('meta')
+    meta.name = 'robots'
+    meta.content = 'noindex, nofollow'
+    document.head.appendChild(meta)
+    return () => meta.remove()
+  }, [])
   const shortPointer = React.useMemo(() => decodeShortSharePointer(token), [token])
   const inlineBundle = React.useMemo<PublicShareBundle | null>(
     () => decodeShareBundle(token),
@@ -872,7 +881,7 @@ export function PublicShareView({ token, onExitToApp }: PublicShareViewProps) {
                       />
                     </th>
                   )}
-                  <th className="px-4 py-2.5">
+                  <th className="px-4 py-1.5">
                     <button
                       type="button"
                       onClick={() => {
@@ -882,7 +891,7 @@ export function PublicShareView({ token, onExitToApp }: PublicShareViewProps) {
                           setSortAsc(true)
                         }
                       }}
-                      className="inline-flex items-center gap-1 hover:text-foreground cursor-pointer"
+                      className="inline-flex min-h-6 items-center gap-1 hover:text-foreground cursor-pointer"
                     >
                       Name
                       {sortBy === 'name' &&
@@ -890,7 +899,7 @@ export function PublicShareView({ token, onExitToApp }: PublicShareViewProps) {
                     </button>
                   </th>
                   <th className="hidden w-28 px-3 py-2.5 sm:table-cell">Type</th>
-                  <th className="w-28 px-3 py-2.5">
+                  <th className="hidden w-28 px-3 py-1.5 sm:table-cell">
                     <button
                       type="button"
                       onClick={() => {
@@ -900,14 +909,14 @@ export function PublicShareView({ token, onExitToApp }: PublicShareViewProps) {
                           setSortAsc(false)
                         }
                       }}
-                      className="inline-flex items-center gap-1 hover:text-foreground cursor-pointer"
+                      className="inline-flex min-h-6 items-center gap-1 hover:text-foreground cursor-pointer"
                     >
                       Size
                       {sortBy === 'size' &&
                         (sortAsc ? <ArrowUp className="h-3 w-3" /> : <ArrowDown className="h-3 w-3" />)}
                     </button>
                   </th>
-                  <th className="px-4 py-2.5 text-right">Actions</th>
+                  <th className="w-px whitespace-nowrap px-4 py-2.5 text-right">Actions</th>
                 </tr>
               </thead>
 
@@ -933,7 +942,12 @@ export function PublicShareView({ token, onExitToApp }: PublicShareViewProps) {
                         <div className="flex items-center gap-3">
                           <FileIcon category={file.category} size="md" />
                           <div className="min-w-0 flex-1">
-                            <p className="truncate font-medium text-foreground">{file.raw.n}</p>
+                            <p className="truncate font-medium text-foreground" title={file.raw.n}>
+                              {file.raw.n}
+                            </p>
+                            <p className="mt-0.5 font-mono text-[11px] tabular-nums text-muted-foreground sm:hidden">
+                              {formatBytes(file.raw.s)}
+                            </p>
                             {file.raw.p && (
                               <p className="mt-0.5 inline-flex items-center gap-1 truncate font-mono text-[11px] text-muted-foreground">
                                 <Folder className="h-3 w-3 text-amber-500" />
@@ -950,11 +964,11 @@ export function PublicShareView({ token, onExitToApp }: PublicShareViewProps) {
                         </span>
                       </td>
 
-                      <td className="px-3 py-3 font-mono text-[12px] tabular-nums text-muted-foreground">
+                      <td className="hidden px-3 py-3 font-mono text-[12px] tabular-nums text-muted-foreground sm:table-cell">
                         {formatBytes(file.raw.s)}
                       </td>
 
-                      <td className="px-4 py-3 text-right">
+                      <td className="w-px whitespace-nowrap px-4 py-3 text-right">
                         <div className="inline-flex items-center justify-end gap-1">
                           {file.canPreview && (
                             <Button

@@ -19,6 +19,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Separator } from '@/components/ui/separator'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/useAuthStore'
 import { ApiCredentialsPanel } from './ApiCredentialsPanel'
@@ -60,6 +61,11 @@ export function OnboardingView() {
 
   const [acceptedDisclosure, setAcceptedDisclosure] = React.useState(false)
   const [disclosureOpen, setDisclosureOpen] = React.useState(false)
+  const disclosureOpenerRef = React.useRef<HTMLElement | null>(null)
+  const openDisclosure = (event: React.MouseEvent<HTMLElement>) => {
+    disclosureOpenerRef.current = event.currentTarget
+    setDisclosureOpen(true)
+  }
   const [authMethod, setAuthMethod] = React.useState<AuthMethod>('qr')
 
   const capabilities = React.useMemo(() => {
@@ -100,7 +106,7 @@ export function OnboardingView() {
               variant="ghost"
               size="sm"
               aria-label="Security and permissions disclosure"
-              onClick={() => setDisclosureOpen(true)}
+              onClick={openDisclosure}
               className="text-muted-foreground"
             >
               <Info className="h-3.5 w-3.5" />
@@ -212,8 +218,8 @@ export function OnboardingView() {
             <div className="flex flex-wrap items-center gap-4 pt-1 text-[12px] text-muted-foreground">
               <button
                 type="button"
-                onClick={() => setDisclosureOpen(true)}
-                className="font-medium text-foreground underline decoration-border underline-offset-4 transition-colors hover:decoration-foreground cursor-pointer"
+                onClick={openDisclosure}
+                className="min-h-6 font-medium text-foreground underline decoration-border underline-offset-4 transition-colors hover:decoration-foreground cursor-pointer"
               >
                 Permissions &amp; browser risk notice
               </button>
@@ -222,7 +228,7 @@ export function OnboardingView() {
                 href="https://my.telegram.org/apps"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 transition-colors hover:text-foreground"
+                className="inline-flex min-h-6 items-center gap-1 transition-colors hover:text-foreground"
               >
                 my.telegram.org
                 <ExternalLink className="h-3 w-3" />
@@ -232,7 +238,7 @@ export function OnboardingView() {
                 href="https://github.com/Ansh-Vortex/fylune"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 transition-colors hover:text-foreground"
+                className="inline-flex min-h-6 items-center gap-1 transition-colors hover:text-foreground"
               >
                 GitHub
                 <ExternalLink className="h-3 w-3" />
@@ -279,7 +285,7 @@ export function OnboardingView() {
                     type="button"
                     onClick={(e) => {
                       e.preventDefault()
-                      setDisclosureOpen(true)
+                      openDisclosure(e)
                     }}
                     className="font-medium text-foreground underline underline-offset-2 cursor-pointer"
                   >
@@ -296,68 +302,70 @@ export function OnboardingView() {
               )}
 
               {/* Animated segmented auth method selector */}
-              <div
-                role="tablist"
-                aria-label="Authorization method"
-                className="grid grid-cols-2 rounded-md border border-border-subtle bg-surface-subtle p-0.5"
-              >
-                {(
-                  [
-                    { id: 'qr', label: 'QR Code (Preferred)', icon: QrCode },
-                    { id: 'phone', label: 'Phone Number', icon: Phone },
-                  ] as const
-                ).map((tab) => {
-                  const Icon = tab.icon
-                  const active = authMethod === tab.id
-                  return (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={active}
-                      onClick={() => setAuthMethod(tab.id)}
-                      className={cn(
-                        'relative flex h-8 items-center justify-center gap-1.5 rounded-[5px] px-3 text-[12.5px] font-medium transition-colors cursor-pointer',
-                        active
-                          ? 'text-foreground'
-                          : 'text-muted-foreground hover:text-foreground',
-                      )}
-                    >
-                      {active && (
-                        <motion.span
-                          layoutId="auth-method-pill"
-                          transition={{ type: 'spring', stiffness: 460, damping: 36 }}
-                          className="absolute inset-0 rounded-[5px] border border-border-subtle bg-background shadow-2xs"
-                        />
-                      )}
-                      <Icon className="relative z-10 h-3.5 w-3.5" />
-                      <span className="relative z-10 truncate">{tab.label}</span>
-                    </button>
-                  )
-                })}
-              </div>
+              <Tabs value={authMethod} onValueChange={(value) => setAuthMethod(value as AuthMethod)}>
+                <TabsList
+                  aria-label="Authorization method"
+                  className="grid h-auto w-full grid-cols-2"
+                >
+                  {(
+                    [
+                      { id: 'qr', label: 'QR Code', hint: '(Preferred)', icon: QrCode },
+                      { id: 'phone', label: 'Phone Number', hint: null, icon: Phone },
+                    ] as const
+                  ).map((tab) => {
+                    const Icon = tab.icon
+                    const active = authMethod === tab.id
+                    return (
+                      <TabsTrigger
+                        key={tab.id}
+                        value={tab.id}
+                        className={cn(
+                          'relative h-8 px-2 py-0 transition-colors sm:px-3 data-[state=active]:bg-transparent data-[state=active]:shadow-none',
+                          !active && 'hover:text-foreground',
+                        )}
+                      >
+                        {active && (
+                          <motion.span
+                            layoutId="auth-method-pill"
+                            transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+                            className="absolute inset-0 rounded-[5px] border border-border-subtle bg-background shadow-2xs"
+                          />
+                        )}
+                        <Icon className="relative z-10 h-3.5 w-3.5" />
+                        <span className="relative z-10 truncate">
+                          {tab.label}
+                          {tab.hint && <span className="hidden sm:inline"> {tab.hint}</span>}
+                        </span>
+                      </TabsTrigger>
+                    )
+                  })}
+                </TabsList>
 
-              <div className="pt-1">
-                {authMethod === 'qr' ? (
+                <TabsContent value="qr" className="pt-5">
                   <QrAuthFlow
                     credentials={credentials}
                     hasAcceptedDisclosure={acceptedDisclosure}
                     onAuthenticated={completeLogin}
                   />
-                ) : (
+                </TabsContent>
+                <TabsContent value="phone" className="pt-5">
                   <PhoneAuthFlow
                     credentials={credentials}
                     hasAcceptedDisclosure={acceptedDisclosure}
                     onAuthenticated={completeLogin}
                   />
-                )}
-              </div>
+                </TabsContent>
+              </Tabs>
             </div>
           </motion.section>
         </div>
       </main>
 
-      <SecurityDisclosureModal open={disclosureOpen} onOpenChange={setDisclosureOpen} />
+      <SecurityDisclosureModal
+        open={disclosureOpen}
+        onOpenChange={setDisclosureOpen}
+        returnFocusRef={disclosureOpenerRef}
+      />
     </div>
   )
 }
