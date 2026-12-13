@@ -1,0 +1,5 @@
+# Share pages, direct file links and the API hold users' files: keep them out of search results.
+User-agent: *
+Disallow: /s/
+Disallow: /cdn/
+Disallow: /api/

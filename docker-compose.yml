@@ -20,10 +20,14 @@ services:
       TELEGRAM_SEAL_SECRET: "${TELEGRAM_SEAL_SECRET:-}"
       FYLUNE_API_KEY: "${FYLUNE_API_KEY:-}"
       TELEGRAM_DEFAULT_CHAT_ID: "${TELEGRAM_DEFAULT_CHAT_ID:-}"
+      # Per-IP limit on /cdn, /api relay requests (0 disables); TRUST_PROXY=1 behind one reverse proxy
+      RELAY_RATE_LIMIT_PER_MINUTE: "${RELAY_RATE_LIMIT_PER_MINUTE:-600}"
+      TRUST_PROXY: "${TRUST_PROXY:-}"
 
   # Optional 2 GB public Bot API relay (start with: docker compose --profile full up -d)
   telegram-bot-api:
-    image: aiogram/telegram-bot-api:latest
+    # Pinned for reproducible deploys; bump deliberately when a new Bot API release ships.
+    image: aiogram/telegram-bot-api:10.5
     container_name: fylune-bot-api
     profiles: ["full"]
     restart: unless-stopped

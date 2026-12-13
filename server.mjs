@@ -58,11 +58,33 @@ const STATIC_MIME = {
   '.txt': 'text/plain; charset=utf-8',
 }
 
-function setSecurityHeaders(res) {
+// Keep in sync with the app route headers in vercel.json.
+const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "script-src 'self' 'wasm-unsafe-eval'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob: https:",
+  "media-src 'self' blob: https:",
+  "font-src 'self' data:",
+  "connect-src 'self' https: wss://*.web.telegram.org",
+  "frame-src 'self' blob:",
+  "worker-src 'self' blob:",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join('; ')
+
+function setSecurityHeaders(req, res) {
   res.setHeader('X-Content-Type-Options', 'nosniff')
   res.setHeader('X-Frame-Options', 'DENY')
   res.setHeader('Referrer-Policy', 'no-referrer')
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
+  res.setHeader('Content-Security-Policy', CONTENT_SECURITY_POLICY)
+  // Only meaningful behind an HTTPS reverse proxy; browsers ignore it over plain HTTP.
+  if (String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'https') {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')
+  }
 }
 
 async function handleRelayRequest(req, res, targetUrl, isUploadRoute = false) {
@@ -162,12 +184,45 @@ async function handleRelayRequest(req, res, targetUrl, isUploadRoute = false) {
   }
 }
 
+// Per-IP limit for relay routes: every relay request spends Telegram Bot API calls, and
+// flooding them can get the bot rate-limited or banned. 0 disables it.
+const rawRelayLimit = process.env.RELAY_RATE_LIMIT_PER_MINUTE
+const RELAY_RATE_LIMIT_PER_MINUTE =
+  rawRelayLimit === undefined || rawRelayLimit.trim() === '' ? 600 : Number(rawRelayLimit)
+// Set TRUST_PROXY=1 only behind one reverse proxy that appends X-Forwarded-For.
+const TRUST_PROXY = process.env.TRUST_PROXY === '1' || process.env.TRUST_PROXY === 'true'
+const relayHits = new Map()
+setInterval(() => relayHits.clear(), 60_000).unref()
+
+function getClientIp(req) {
+  if (TRUST_PROXY) {
+    const forwarded = String(req.headers['x-forwarded-for'] || '')
+      .split(',')
+      .map((part) => part.trim())
+      .filter(Boolean)
+    // The last entry is the one added by the trusted proxy; earlier ones are client-supplied.
+    const last = forwarded[forwarded.length - 1]
+    if (last) return last
+  }
+  return req.socket.remoteAddress || 'unknown'
+}
+
+function isRelayRateLimited(req) {
+  if (!Number.isFinite(RELAY_RATE_LIMIT_PER_MINUTE) || RELAY_RATE_LIMIT_PER_MINUTE <= 0) {
+    return false
+  }
+  const ip = getClientIp(req)
+  const count = (relayHits.get(ip) || 0) + 1
+  relayHits.set(ip, count)
+  return count > RELAY_RATE_LIMIT_PER_MINUTE
+}
+
 function serveStaticFile(req, res, filePath, isAsset) {
   const ext = path.extname(filePath).toLowerCase()
   const mime = STATIC_MIME[ext] || 'application/octet-stream'
   const stat = fs.statSync(filePath)
 
-  setSecurityHeaders(res)
+  setSecurityHeaders(req, res)
   res.setHeader('Content-Type', mime)
   res.setHeader('Content-Length', stat.size)
   res.setHeader(
@@ -232,6 +287,13 @@ const server = http.createServer((req, res) => {
   }
 
   if (relayUrl) {
+    if (isRelayRateLimited(req)) {
+      res.statusCode = 429
+      res.setHeader('Retry-After', '60')
+      res.setHeader('Content-Type', 'application/json')
+      res.end(JSON.stringify({ ok: false, error: 'Too many requests. Try again in a minute.' }))
+      return
+    }
     void handleRelayRequest(req, res, relayUrl, isUploadRoute)
     return
   }

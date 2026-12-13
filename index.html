@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" suppressHydrationWarning>
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -15,7 +15,16 @@
       property="og:description"
       content="Zero-database personal cloud drive and instant multi-file share pages powered directly by Telegram MTProto & Bot API relay."
     />
-    <meta name="twitter:card" content="summary" />
+    <meta
+      property="og:image"
+      content="https://raw.githubusercontent.com/Ansh-Vortex/fylune/main/docs/media/launch-trailer-poster.png"
+    />
+    <meta property="og:image:alt" content="Fylune cloud drive workspace" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta
+      name="twitter:image"
+      content="https://raw.githubusercontent.com/Ansh-Vortex/fylune/main/docs/media/launch-trailer-poster.png"
+    />
     <meta name="twitter:title" content="Fylune - Personal Cloud Storage & Shared Files" />
     <meta
       name="twitter:description"
@@ -23,19 +32,7 @@
     />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>Fylune - Personal Cloud Storage</title>
-    <script>
-      ;(() => {
-        try {
-          const stored = localStorage.getItem('fylune:theme')
-          const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches
-          const resolved = stored === 'light' || stored === 'dark' ? stored : prefersDark ? 'dark' : 'light'
-          document.documentElement.classList.toggle('dark', resolved === 'dark')
-          document.documentElement.style.colorScheme = resolved
-        } catch {
-          // Ignore storage read errors in restricted contexts
-        }
-      })()
-    </script>
+    <script src="/theme-init.js"></script>
   </head>
   <body class="bg-background text-foreground antialiased selection:bg-foreground/10 selection:text-foreground">
     <div id="root"></div>
