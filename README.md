@@ -333,12 +333,17 @@ Fylune ships with [`vercel.json`](vercel.json) configured for SPA routing, `/cdn
 | `VITE_TELEGRAM_API_HASH` | Build-time client | Optional | Pre-fills 32-char Telegram API Hash for private deployments |
 | `VITE_TELEGRAM_TEST_MODE` | Build-time client | Optional | Keep `false` for normal Telegram accounts |
 | `TELEGRAM_BOT_TOKEN` | Server-only (`api/raw.ts`) | Optional | Server fallback Bot token — **not required** if users paste their Bot Token directly inside Fylune Settings/Share UI (saved synced to Telegram Saved Messages) |
-| `TELEGRAM_SEAL_SECRET` | Server-only (`api/raw.ts`) | Optional | Secret key to AES-256-GCM encrypt site-saved Bot Tokens inside `/s/...` and `/cdn/...` URLs |
+| `TELEGRAM_SEAL_SECRET` | Server-only (`api/raw.ts`) | **Required for user Bot Tokens** | Long random secret (e.g. `openssl rand -base64 32`) that AES-256-GCM encrypts Bot Tokens inside `/s/...` and `/cdn/...` links and `fylune_k1.` keys. Without it, the relay refuses to create links or API keys for user-pasted tokens |
 | `TELEGRAM_CACHE_CHAT_ID` | Server-only (`api/raw.ts`) | Optional | Separate private log channel so temporary relay forwards stay hidden |
 | `TELEGRAM_BOT_API_URL` | Server-only (`api/raw.ts`) | Optional | Self-hosted Bot API base URL to raise file relay limit from `20 MB` to `2 GB` |
 | `TELEGRAM_ALLOWED_CHAT_IDS` | Server-only (`api/raw.ts`) | Optional | Comma-separated allowlist of permitted chat IDs (`-100...`) |
 | `FYLUNE_API_KEY` | Server-only (`api/raw.ts`) | Optional | Static Bearer API key for `POST` / `DELETE /api/v1/files` (not needed if using in-app `fylune_k1.` keys) |
 | `TELEGRAM_DEFAULT_CHAT_ID` | Server-only (`api/raw.ts`) | Optional | Default destination channel/group ID when uploading with `FYLUNE_API_KEY` without an explicit `chat_id` |
+| `RELAY_RATE_LIMIT_PER_MINUTE` | Server-only (`server.mjs`) | Optional | Per-IP limit on relay requests for Docker/Node (default `600`, `0` disables). On Vercel, use a Vercel Firewall rate-limit rule instead |
+| `TRUST_PROXY` | Server-only (`server.mjs`) | Optional | Set to `1` behind a single reverse proxy so the rate limit uses the real client IP |
+
+> [!IMPORTANT]
+> Share links only open the files they were created for. With a server-wide `TELEGRAM_BOT_TOKEN`, however, the relay can serve any message the bot can read, so also set `TELEGRAM_ALLOWED_CHAT_IDS`. See [SECURITY.md](SECURITY.md#public-sharing-relay).
 
 > [!TIP]
 > **Zero-Env Bot Setup:** You do not need to configure `TELEGRAM_BOT_TOKEN` in Vercel or Docker unless you want a server-wide fixed token. Signed-in users can paste their own `@BotFather` token directly in **Settings → Public Sharing & Bot Token** (or inside the **Share Link** dialog), and it automatically syncs to their Telegram **Saved Messages** (`#fylune_account_v1`) across all devices.

@@ -14,6 +14,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Docker 2 GB Bot API Profile**: Optional `telegram-bot-api` service under `docker-compose.yml` (`--profile full`) supporting public `/cdn/*` and `/s/*` streams up to 2 GB.
 - **Automated Releases & Security**: Added multi-arch GHCR Docker publish workflow (`.github/workflows/release.yml`), CI Docker build check, CodeQL SAST scanning, `.gitattributes`, and unit tests for Telegram drive index helpers (`tests/drive-index.test.mjs`).
 
+### Changed
+- **`TELEGRAM_SEAL_SECRET` is now required** to create public links and `fylune_k1.` API keys from user-pasted Bot Tokens. The relay no longer issues readable (`b1.`) tokens.
+
+### Fixed
+- Public share pages show full file names on phones: the size moves under the name below 640 px, the actions column no longer takes the spare width, and names have a hover title.
+- Accessibility: the login method switcher uses Radix Tabs (arrow keys, tab panels); focus returns to the button that opened the security disclosure; share-table sort buttons and onboarding footer links are at least 24 px tall.
+- The login method tabs no longer cut off their labels on 320 px screens.
+
+### Security
+- Share links are scoped: each `/s/` and `/cdn/` token opens only the chat and message IDs it was created for, instead of every file the bot can read. Links created by v0.1.0 keep working; revoke them to retire their unscoped tokens.
+- Added a Content-Security-Policy to `vercel.json` and `server.mjs`, moved the inline theme script to `public/theme-init.js`, and added HSTS behind HTTPS proxies.
+- Added a per-IP relay rate limit to `server.mjs` (`RELAY_RATE_LIMIT_PER_MINUTE`, `TRUST_PROXY`).
+- Share pages and relay responses are marked `noindex`; added `robots.txt`.
+- Relay errors no longer echo internal exception messages.
+- `SECURITY.md` now documents the relay's threat model.
+- GitHub Actions in all workflows are pinned to commit SHAs (Dependabot keeps them updated); CI runs with a read-only token.
+
 ## [0.1.0] - 2026-12-04
 
 ### Added
