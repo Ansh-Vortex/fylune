@@ -61,11 +61,7 @@ export function OnboardingView() {
 
   const [acceptedDisclosure, setAcceptedDisclosure] = React.useState(false)
   const [disclosureOpen, setDisclosureOpen] = React.useState(false)
-  const disclosureOpenerRef = React.useRef<HTMLElement | null>(null)
-  const openDisclosure = (event: React.MouseEvent<HTMLElement>) => {
-    disclosureOpenerRef.current = event.currentTarget
-    setDisclosureOpen(true)
-  }
+  const openDisclosure = () => setDisclosureOpen(true)
   const [authMethod, setAuthMethod] = React.useState<AuthMethod>('qr')
 
   const capabilities = React.useMemo(() => {
@@ -285,7 +281,7 @@ export function OnboardingView() {
                     type="button"
                     onClick={(e) => {
                       e.preventDefault()
-                      openDisclosure(e)
+                      openDisclosure()
                     }}
                     className="font-medium text-foreground underline underline-offset-2 cursor-pointer"
                   >
@@ -361,11 +357,7 @@ export function OnboardingView() {
         </div>
       </main>
 
-      <SecurityDisclosureModal
-        open={disclosureOpen}
-        onOpenChange={setDisclosureOpen}
-        returnFocusRef={disclosureOpenerRef}
-      />
+      <SecurityDisclosureModal open={disclosureOpen} onOpenChange={setDisclosureOpen} />
     </div>
   )
 }

@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+- Closing any dialog returns keyboard focus to the control that opened it (shared `Dialog` and `AlertDialog` components), instead of dropping it to the top of the page.
+- Updated `@radix-ui/react-dialog` to 1.3.4.
+
 ## [0.2.0] - 2026-12-13
 
 ### Added
