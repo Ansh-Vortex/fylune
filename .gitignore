@@ -33,3 +33,6 @@ pnpm-debug.log*
 coverage
 .eslintcache
 *.tsbuildinfo
+
+# Local audit notes (may describe local setup and fixed weaknesses)
+.launch-ready/
