@@ -63,6 +63,7 @@ import {
 } from '@/lib/files/media-cache'
 import {
   checkHostingRelayHealth,
+  mintScopedShareTokens,
   normalizeHostingOrigin,
   verifyAndSealBotToken,
   type RelayHealthStatus,
@@ -124,7 +125,8 @@ export function SettingsView() {
   const [sharesLoaded, setSharesLoaded] = React.useState(false)
   const [loadingShares, setLoadingShares] = React.useState(false)
   const [revokingShareId, setRevokingShareId] = React.useState<number | null>(null)
-  const [sealedTokenForLinks, setSealedTokenForLinks] = React.useState<string | null>(null)
+  // Per short-link tokens: each opens only its own share post (and, through it, the listed files).
+  const [pointerTokens, setPointerTokens] = React.useState<Record<number, string>>({})
   const [apiKeyValue, setApiKeyValue] = React.useState('')
   const [showApiKey, setShowApiKey] = React.useState(false)
   const [mintingApiKey, setMintingApiKey] = React.useState(false)
@@ -285,21 +287,30 @@ export function SettingsView() {
         checkHostingRelayHealth(origin, botToken),
       ])
 
-      let nextSealed: string | null = null
-      if (!health.serverConfigured && botToken) {
+      const nextTokens: Record<number, string> = {}
+      if (!health.serverConfigured && health.hasSealSecret && botToken && records.length > 0) {
         try {
-          const verified = await verifyAndSealBotToken({
-            botToken,
-            checkChatId: String(storageTarget.peerId),
-            baseUrl: origin,
-          })
-          nextSealed = verified.sealedToken
+          // Tokens must name the same chat as the link (records use @username for public channels).
+          const chatId = records[0]?.chatId ?? String(storageTarget.peerId)
+          for (let i = 0; i < records.length; i += 50) {
+            const batch = records.slice(i, i + 50)
+            const tokens = await mintScopedShareTokens({
+              botToken,
+              chatId,
+              scopes: batch.map((rec) => [rec.messageId]),
+              baseUrl: origin,
+            })
+            batch.forEach((rec, idx) => {
+              const token = tokens[idx]
+              if (token) nextTokens[rec.messageId] = token
+            })
+          }
         } catch {
-          nextSealed = null
+          // Links are still listed; they work without a token only on server-token relays.
         }
       }
 
-      setSealedTokenForLinks(nextSealed)
+      setPointerTokens(nextTokens)
       setPublishedShares(records)
       setSharesLoaded(true)
     } catch (err) {
@@ -332,7 +343,7 @@ export function SettingsView() {
       pointer: {
         c: record.chatId,
         m: record.messageId,
-        ...(sealedTokenForLinks ? { bt: sealedTokenForLinks } : {}),
+        ...(pointerTokens[record.messageId] ? { bt: pointerTokens[record.messageId] } : {}),
         ...(customOrigin ? { r: customOrigin } : {}),
       },
       baseUrl: hostingRelayUrl || undefined,

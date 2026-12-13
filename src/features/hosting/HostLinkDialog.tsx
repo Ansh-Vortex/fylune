@@ -40,6 +40,7 @@ import {
   bytesToDataUri,
   checkHostingRelayHealth,
   INLINE_DATA_URI_MAX_BYTES,
+  mintScopedShareTokens,
   normalizeHostingOrigin,
   verifyAndSealBotToken,
   type RelayHealthStatus,
@@ -165,7 +166,7 @@ export function HostLinkDialog() {
     null,
   )
   const [generatingUri, setGeneratingUri] = React.useState(false)
-  const [sealedBot, setSealedBot] = React.useState<{ token: string; sealed: string } | null>(null)
+  const [scopedShare, setScopedShare] = React.useState<{ key: string; token: string } | null>(null)
   const [botDraft, setBotDraft] = React.useState('')
   const [showBotDraft, setShowBotDraft] = React.useState(false)
   const [savingBot, setSavingBot] = React.useState(false)
@@ -184,76 +185,76 @@ export function HostLinkDialog() {
   const dataUri =
     dataUriState && singleItem && dataUriState.itemId === singleItem.id ? dataUriState.uri : null
 
-  const syncRelayAndSeal = React.useCallback(
+  const sharedFileIds = React.useMemo(() => sharedFiles.map((f) => f.id), [sharedFiles])
+  const scopeKey = `${botToken}|${chatId ?? ''}|${sharedFileIds.join(',')}`
+
+  // Links carry a token that opens only the selected files, never the rest of the channel.
+  const syncRelayAndScope = React.useCallback(
     async (tokenOverride?: string) => {
       const targetToken = (tokenOverride ?? botToken).trim()
       const status = await checkHostingRelayHealth(hostingRelayUrl, targetToken, chatId)
-      setHealth(status)
-      if (!status.serverConfigured && targetToken) {
+      let scoped: { key: string; token: string } | null = null
+      if (
+        !status.serverConfigured &&
+        status.hasSealSecret &&
+        targetToken &&
+        chatId &&
+        sharedFileIds.length > 0
+      ) {
         try {
-          const sealed = await verifyAndSealBotToken({
+          const [token] = await mintScopedShareTokens({
             botToken: targetToken,
-            checkChatId: chatId,
+            chatId,
+            scopes: [sharedFileIds],
             baseUrl: hostingRelayUrl,
           })
-          setSealedBot({ token: targetToken, sealed: sealed.sealedToken })
+          if (token) {
+            scoped = { key: `${targetToken}|${chatId}|${sharedFileIds.join(',')}`, token }
+          }
         } catch {
-          setSealedBot(null)
+          scoped = null
         }
-      } else {
-        setSealedBot(null)
       }
-      return status
+      return { status, scoped }
     },
-    [botToken, chatId, hostingRelayUrl],
+    [botToken, chatId, hostingRelayUrl, sharedFileIds],
   )
 
   const runHealthCheck = React.useCallback(async () => {
     setCheckingHealth(true)
     try {
-      await syncRelayAndSeal()
+      const { status, scoped } = await syncRelayAndScope()
+      setHealth(status)
+      setScopedShare(scoped)
     } finally {
       setCheckingHealth(false)
     }
-  }, [syncRelayAndSeal])
+  }, [syncRelayAndScope])
 
   React.useEffect(() => {
     if (!isOpen) return
     let cancelled = false
-    void (async () => {
-      const status = await checkHostingRelayHealth(hostingRelayUrl, botToken, chatId)
+    void syncRelayAndScope().then(({ status, scoped }) => {
       if (cancelled) return
       setHealth(status)
-      if (!status.serverConfigured && botToken) {
-        try {
-          const sealed = await verifyAndSealBotToken({
-            botToken,
-            checkChatId: chatId,
-            baseUrl: hostingRelayUrl,
-          })
-          if (!cancelled) {
-            setSealedBot({ token: botToken, sealed: sealed.sealedToken })
-          }
-        } catch {
-          if (!cancelled) setSealedBot(null)
-        }
-      } else {
-        setSealedBot(null)
-      }
-    })()
+      setScopedShare(scoped)
+    })
     return () => {
       cancelled = true
     }
-  }, [botToken, chatId, hostingRelayUrl, isOpen])
+  }, [isOpen, syncRelayAndScope])
 
   const customRelay =
     hostingRelayUrl.trim() && /^https?:\/\//i.test(hostingRelayUrl.trim())
       ? normalizeHostingOrigin(hostingRelayUrl)
       : undefined
   const activeSealedToken =
-    !health?.serverConfigured && botToken && sealedBot?.token === botToken
-      ? sealedBot.sealed
+    !health?.serverConfigured && botToken && scopedShare?.key === scopeKey
+      ? scopedShare.token
       : undefined
+  const sealSecretMissing = Boolean(
+    health?.reachable && !health.serverConfigured && !health.hasSealSecret && botToken,
+  )
 
   const publicBundle = React.useMemo(() => {
     if (!chatId || sharedFiles.length === 0) return null
@@ -357,12 +358,31 @@ export function HostLinkDialog() {
     if (!storageTarget || !publicBundle || !chatId) return
     setPublishingShort(true)
     try {
-      const msgId = await publishShareBundleToChannel(storageTarget, publicBundle)
+      // The post itself never stores a token; the link gets one scoped to this post only.
+      const { v, t, c, r, d, f } = publicBundle
+      const msgId = await publishShareBundleToChannel(storageTarget, {
+        v,
+        t,
+        c,
+        ...(r ? { r } : {}),
+        d,
+        f,
+      })
+      let pointerToken: string | undefined
+      if (activeSealedToken) {
+        const [token] = await mintScopedShareTokens({
+          botToken,
+          chatId,
+          scopes: [[msgId]],
+          baseUrl: hostingRelayUrl,
+        })
+        pointerToken = token
+      }
       const built = buildShortShareUrl({
         pointer: {
           c: chatId,
           m: msgId,
-          ...(activeSealedToken ? { bt: activeSealedToken } : {}),
+          ...(pointerToken ? { bt: pointerToken } : {}),
           ...(customRelay ? { r: customRelay } : {}),
         },
         baseUrl: hostingRelayUrl,
@@ -391,10 +411,10 @@ export function HostLinkDialog() {
         baseUrl: hostingRelayUrl,
       })
       await setBotToken(clean, res.bot.username ?? res.bot.firstName)
-      setSealedBot({ token: clean, sealed: res.sealedToken })
       setBotDraft('')
-      const status = await checkHostingRelayHealth(hostingRelayUrl, res.sealedToken, chatId)
+      const { status, scoped } = await syncRelayAndScope(clean)
       setHealth(status)
+      setScopedShare(scoped)
       if (res.canAccessChat === false) {
         toast.warning(
           `Saved @${res.bot.username ?? res.bot.firstName} to your account — add it as Administrator in "${storageTarget?.title}" next.`,
@@ -868,6 +888,17 @@ export function HostLinkDialog() {
                           </div>
                         )}
                     </>
+                  )}
+
+                  {!cdnReady && sealSecretMissing && (
+                    <div className="flex items-start gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-[12px] text-amber-800 dark:text-amber-300">
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                      <p>
+                        Public links are off on this server because{' '}
+                        <code className="font-mono">TELEGRAM_SEAL_SECRET</code> is not set. Without
+                        it, links would expose your Bot Token. Ask the server owner to set it.
+                      </p>
+                    </div>
                   )}
 
                   {/* Setup Instructions when CDN relay isn't active */}

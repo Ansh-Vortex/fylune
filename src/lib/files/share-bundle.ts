@@ -2,6 +2,9 @@ import { deflateSync, inflateSync, strFromU8, strToU8 } from 'fflate'
 import type { DriveItem } from '@/features/files/types'
 import { normalizeHostingOrigin } from './hosting-utils'
 
+// Scoped share tokens list every shared message ID, so they can be a few KB long.
+const MAX_SHARE_TOKEN_LENGTH = 8192
+
 export interface SharedBundleFile {
   id: number
   n: string
@@ -170,7 +173,7 @@ export function decodeShortSharePointer(token: string): ShortSharePointer | null
     const bt =
       typeof parsed.bt === 'string' &&
       (parsed.bt.startsWith('s1.') || parsed.bt.startsWith('b1.')) &&
-      parsed.bt.length <= 1024
+      parsed.bt.length <= MAX_SHARE_TOKEN_LENGTH
         ? parsed.bt.trim()
         : undefined
     const r =
@@ -235,7 +238,7 @@ export function decodeShareBundle(token: string): PublicShareBundle | null {
     const bt =
       typeof parsed.bt === 'string' &&
       (parsed.bt.startsWith('s1.') || parsed.bt.startsWith('b1.')) &&
-      parsed.bt.length <= 1024
+      parsed.bt.length <= MAX_SHARE_TOKEN_LENGTH
         ? parsed.bt.trim()
         : undefined
 

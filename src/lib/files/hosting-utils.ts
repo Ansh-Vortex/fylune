@@ -39,9 +39,10 @@ export interface VerifyBotTokenResult {
   }
   canAccessChat: boolean | null
   chatAccessError: string | null
-  sealedToken: string
+  hasSealSecret?: boolean
   apiKey?: string
-  encrypted: boolean
+  /** One sealed token per requested share scope, each opening only its own message IDs. */
+  shareTokens?: string[]
 }
 
 export function normalizeHostingOrigin(baseUrl?: string | null): string {
@@ -175,6 +176,7 @@ export async function verifyAndSealBotToken(params: {
   botToken: string
   checkChatId?: string | null
   mintApiKey?: boolean
+  shareScopes?: number[][]
   baseUrl?: string | null
 }): Promise<VerifyBotTokenResult> {
   const origin = normalizeHostingOrigin(params.baseUrl)
@@ -189,6 +191,7 @@ export async function verifyAndSealBotToken(params: {
       botToken: params.botToken.trim(),
       ...(params.checkChatId ? { checkChatId: params.checkChatId } : {}),
       ...(params.mintApiKey ? { mintApiKey: true } : {}),
+      ...(params.shareScopes ? { shareScopes: params.shareScopes } : {}),
     }),
   })
 
@@ -200,6 +203,29 @@ export async function verifyAndSealBotToken(params: {
     throw new Error(payload?.error || `Relay verification failed (HTTP ${res.status}).`)
   }
   return payload
+}
+
+/**
+ * Mints one sealed share token per scope. Each token opens only the listed message IDs in
+ * `chatId`, so a shared link never exposes the rest of the storage channel.
+ */
+export async function mintScopedShareTokens(params: {
+  botToken: string
+  chatId: string
+  scopes: number[][]
+  baseUrl?: string | null
+}): Promise<string[]> {
+  const res = await verifyAndSealBotToken({
+    botToken: params.botToken,
+    checkChatId: params.chatId,
+    shareScopes: params.scopes,
+    baseUrl: params.baseUrl,
+  })
+  const tokens = res.shareTokens ?? []
+  if (tokens.length !== params.scopes.length) {
+    throw new Error('Relay did not return scoped share tokens.')
+  }
+  return tokens
 }
 
 export async function fetchPublishedShareBundle(
@@ -219,16 +245,18 @@ export async function fetchPublishedShareBundle(
     signal,
   })
   const payload = (await res.json().catch(() => null)) as
-    | { ok?: boolean; bundle?: PublicShareBundle; error?: string }
+    | { ok?: boolean; bundle?: PublicShareBundle; bt?: string; error?: string }
     | null
 
   if (!res.ok || !payload?.ok || !payload.bundle) {
     throw new Error(payload?.error || `Unable to load shared bundle (HTTP ${res.status}).`)
   }
 
+  // Scoped pointers get a fresh token covering only the bundle's files; legacy pointers reuse theirs.
+  const fileToken = typeof payload.bt === 'string' && payload.bt ? payload.bt : pointer.bt
   return {
     ...payload.bundle,
-    ...(pointer.bt ? { bt: pointer.bt } : {}),
+    ...(fileToken ? { bt: fileToken } : {}),
     ...(pointer.r ? { r: pointer.r } : {}),
   }
 }

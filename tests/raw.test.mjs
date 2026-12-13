@@ -215,7 +215,7 @@ test('supports HTTP 206 byte ranges, HEAD requests, allowlist, and param validat
   assert.equal(badRes.status, 400)
 })
 
-test('verifies and seals site-saved Bot Token with AES-256-GCM and resolves short share posts', async () => {
+test('mints share tokens scoped to exact message IDs and resolves short share posts', async () => {
   process.env.TELEGRAM_SEAL_SECRET = 'ci-test-seal-secret-value'
   const botToken = '987654321:AAFakeSiteBotToken_0123456789abcdef'
 
@@ -223,18 +223,21 @@ test('verifies and seals site-saved Bot Token with AES-256-GCM and resolves shor
     new Request('https://example.com/api/raw', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ botToken, checkChatId: '-100123' }),
+      body: JSON.stringify({ botToken, checkChatId: '-100123', shareScopes: [[50], [10, 12]] }),
     }),
   )
   assert.equal(sealRes.status, 200)
   const sealData = await sealRes.json()
-  assert.equal(sealData.encrypted, true)
-  assert.ok(sealData.sealedToken.startsWith('s1.'))
   assert.equal(sealData.canAccessChat, true)
+  assert.equal(sealData.hasSealSecret, true)
+  assert.equal(sealData.sealedToken, undefined, 'unscoped tokens are no longer issued')
+  assert.equal(sealData.shareTokens.length, 2)
+  const [pointerToken, filesToken] = sealData.shareTokens
+  assert.ok(pointerToken.startsWith('s1.') && filesToken.startsWith('s1.'))
 
   const healthRes = await mod.GET(
     new Request(
-      `https://example.com/api/raw?health=1&check_chat_id=-100123&bt=${encodeURIComponent(sealData.sealedToken)}`,
+      `https://example.com/api/raw?health=1&check_chat_id=-100123&bt=${encodeURIComponent(pointerToken)}`,
     ),
   )
   const health = await healthRes.json()
@@ -242,25 +245,140 @@ test('verifies and seals site-saved Bot Token with AES-256-GCM and resolves shor
   assert.equal(health.canAccessChat, true)
   assert.equal(health.botUsername, 'fylune_test_bot')
 
+  // A pointer token opens its share post and receives a token scoped to the bundle's files.
   forwardMode = 'share_text'
   const shareRes = await mod.GET(
     new Request(
-      `https://example.com/api/raw?share=1&chat_id=-100123&msg_id=50&bt=${encodeURIComponent(sealData.sealedToken)}`,
+      `https://example.com/api/raw?share=1&chat_id=-100123&msg_id=50&bt=${encodeURIComponent(pointerToken)}`,
     ),
   )
   assert.equal(shareRes.status, 200)
+  assert.equal(shareRes.headers.get('x-robots-tag'), 'noindex, nofollow')
   const sharePayload = await shareRes.json()
   assert.equal(sharePayload.ok, true)
   assert.equal(sharePayload.bundle.t, 'Short Share Bundle')
+  assert.equal(sharePayload.bundle.bt, undefined)
+  assert.ok(sharePayload.bt.startsWith('s1.'))
   assert.equal(deleteCalls.length, 1)
+  forwardMode = 'media'
+
+  const bundleFileRes = await mod.GET(
+    new Request(
+      `https://example.com/api/raw?chat_id=-100123&msg_id=10&name=photo.png&bt=${encodeURIComponent(sharePayload.bt)}`,
+    ),
+  )
+  assert.equal(bundleFileRes.status, 200)
+
+  const outsideBundle = await mod.GET(
+    new Request(
+      `https://example.com/api/raw?chat_id=-100123&msg_id=11&name=photo.png&bt=${encodeURIComponent(sharePayload.bt)}`,
+    ),
+  )
+  assert.equal(outsideBundle.status, 403)
+
+  // The pointer token alone does not open the files themselves.
+  const pointerOnFile = await mod.GET(
+    new Request(
+      `https://example.com/api/raw?chat_id=-100123&msg_id=10&name=photo.png&bt=${encodeURIComponent(pointerToken)}`,
+    ),
+  )
+  assert.equal(pointerOnFile.status, 403)
 
   const tampered = await mod.GET(
     new Request(
-      `https://example.com/api/raw?chat_id=-100123&msg_id=51&name=a.png&bt=${encodeURIComponent(sealData.sealedToken + 'x')}`,
+      `https://example.com/api/raw?chat_id=-100123&msg_id=51&name=a.png&bt=${encodeURIComponent(pointerToken + 'x')}`,
     ),
   )
   assert.equal(tampered.status, 503)
   assert.ok(originalFetch)
+})
+
+test('scoped share tokens never open other messages or other chats (F-002)', async () => {
+  process.env.TELEGRAM_SEAL_SECRET = 'ci-test-seal-secret-value'
+  const botToken = '987654321:AAFakeSiteBotToken_0123456789abcdef'
+  const res = await mod.POST(
+    new Request('https://example.com/api/raw', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ botToken, checkChatId: '-100123', shareScopes: [[10]] }),
+    }),
+  )
+  const [token] = (await res.json()).shareTokens
+  const fetchWith = (chat, msg) =>
+    mod.GET(
+      new Request(
+        `https://example.com/cdn?chat_id=${chat}&msg_id=${msg}&name=photo.png&bt=${encodeURIComponent(token)}`,
+      ),
+    )
+  assert.equal((await fetchWith('-100123', 10)).status, 200)
+  assert.equal((await fetchWith('-100123', 9)).status, 403)
+  assert.equal((await fetchWith('-100123', 11)).status, 403)
+  assert.equal((await fetchWith('-100777', 10)).status, 403)
+
+  // Malformed scopes are rejected instead of falling back to an unscoped token.
+  const badScope = await mod.POST(
+    new Request('https://example.com/api/raw', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ botToken, checkChatId: '-100123', shareScopes: [[0]] }),
+    }),
+  )
+  assert.equal(badScope.status, 400)
+  const legacyBadScope = `b1.${Buffer.from(JSON.stringify({ t: botToken, c: '-100123', m: 'all' })).toString('base64url')}`
+  const failClosed = await mod.GET(
+    new Request(
+      `https://example.com/api/raw?chat_id=-100123&msg_id=11&name=a.png&bt=${encodeURIComponent(legacyBadScope)}`,
+    ),
+  )
+  assert.equal(failClosed.status, 503)
+})
+
+test('never issues readable tokens without TELEGRAM_SEAL_SECRET (F-001), legacy links keep working', async () => {
+  const botToken = '987654321:AAFakeSiteBotToken_0123456789abcdef'
+  const post = (body) =>
+    mod.POST(
+      new Request('https://example.com/api/raw', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ botToken, checkChatId: '-100123', ...body }),
+      }),
+    )
+
+  const verifyOnly = await post({})
+  assert.equal(verifyOnly.status, 200)
+  const verifyText = await verifyOnly.text()
+  assert.ok(!verifyText.includes(botToken.split(':')[1]), 'bot token must not appear in any form')
+  assert.equal(JSON.parse(verifyText).hasSealSecret, false)
+
+  const scopes = await post({ shareScopes: [[10]] })
+  assert.equal(scopes.status, 503)
+  const apiKey = await post({ mintApiKey: true })
+  assert.equal(apiKey.status, 503)
+
+  // Links created before this change (unscoped b1 tokens) still open.
+  const legacy = `b1.${Buffer.from(JSON.stringify({ t: botToken })).toString('base64url')}`
+  const legacyRes = await mod.GET(
+    new Request(
+      `https://example.com/api/raw?chat_id=-100123&msg_id=10&name=photo.png&bt=${encodeURIComponent(legacy)}`,
+    ),
+  )
+  assert.equal(legacyRes.status, 200)
+
+  // Legacy user API keys still upload, but no public links are minted without the secret.
+  const legacyKey = `fylune_k1.b1.${Buffer.from(JSON.stringify({ t: botToken, c: '-100123', u: 1 })).toString('base64url')}`
+  const upRes = await mod.POST(
+    new Request('https://cdn.example.org/api/v1/files?name=a.bin', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${legacyKey}` },
+      body: Uint8Array.from([1, 2, 3]),
+    }),
+  )
+  assert.equal(upRes.status, 201)
+  const upData = await upRes.json()
+  assert.equal(upData.cdnUrl, undefined)
+  assert.equal(upData.shareUrl, undefined)
+  assert.ok(upData.apiUrl.endsWith('/api/v1/files/412'))
+  assert.match(upData.warning, /TELEGRAM_SEAL_SECRET/)
 })
 
 test('REST Storage API mints scoped fylune_k1 keys, uploads to Telegram, enforces scope, and deletes files', async () => {
@@ -279,11 +397,20 @@ test('REST Storage API mints scoped fylune_k1 keys, uploads to Telegram, enforce
   const keyData = await keyRes.json()
   assert.ok(keyData.apiKey && keyData.apiKey.startsWith('fylune_k1.s1.'))
 
-  // Read-only sealed bt tokens must NOT be accepted on /api/v1/files
+  // Read-only share tokens must NOT be accepted as API keys on /api/v1/files
+  const shareRes = await mod.POST(
+    new Request('https://example.com/api/raw', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ botToken, checkChatId: '-100123', shareScopes: [[10]] }),
+    }),
+  )
+  const [shareToken] = (await shareRes.json()).shareTokens
+  assert.ok(shareToken)
   const readOnlyRejected = await mod.POST(
     new Request('https://example.com/api/v1/files?name=test.bin', {
       method: 'POST',
-      headers: { Authorization: `Bearer fylune_k1.${keyData.sealedToken}` },
+      headers: { Authorization: `Bearer fylune_k1.${shareToken}` },
       body: Uint8Array.from([1, 2, 3]),
     }),
   )
@@ -321,6 +448,14 @@ test('REST Storage API mints scoped fylune_k1 keys, uploads to Telegram, enforce
   assert.ok(upData.cdnUrl.startsWith('https://cdn.example.org/cdn/-100123/412/launch-clip.mp4?bt='))
   assert.ok(upData.downloadUrl.includes('download=1'))
   assert.ok(upData.shareUrl && upData.shareUrl.startsWith('https://cdn.example.org/s/'))
+  // The public link minted for this upload opens only this file.
+  const uploadBt = new URL(upData.cdnUrl).searchParams.get('bt')
+  const otherFile = await mod.GET(
+    new Request(
+      `https://cdn.example.org/api/raw?chat_id=-100123&msg_id=413&name=x.bin&bt=${encodeURIComponent(uploadBt)}`,
+    ),
+  )
+  assert.equal(otherFile.status, 403)
   const fflate = await import('fflate')
   const tok = upData.shareUrl.split('/s/')[1]
   const decodedBundle = JSON.parse(new TextDecoder().decode(fflate.inflateSync(Buffer.from(tok, 'base64url'))))

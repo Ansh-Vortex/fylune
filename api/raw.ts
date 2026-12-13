@@ -119,6 +119,7 @@ function corsHeaders(extra?: Record<string, string>): Headers {
     'Cross-Origin-Resource-Policy': 'cross-origin',
     'X-Content-Type-Options': 'nosniff',
     'Content-Security-Policy': "sandbox; default-src 'none'",
+    'X-Robots-Tag': 'noindex, nofollow',
   })
   if (extra) {
     for (const [k, v] of Object.entries(extra)) {
@@ -202,35 +203,48 @@ async function deriveSealKey(secret: string): Promise<CryptoKey> {
   ])
 }
 
+/**
+ * Sealed token payload.
+ * - `t`: bot token.
+ * - `m` present: share token scoped to chat `c` and exactly the message IDs in `m`.
+ * - `m` absent: legacy unscoped token (`c` = optional cache chat), or API key when `u` is 1.
+ */
 interface SealedBotPayload {
   t: string
   c?: string
   u?: 1
+  m?: number[]
 }
 
-async function sealBotPayload(payload: SealedBotPayload): Promise<{
-  sealedToken: string
-  encrypted: boolean
-}> {
+const MAX_SCOPED_MESSAGE_IDS = 500
+const MAX_SHARE_SCOPES = 50
+const SEAL_SECRET_REQUIRED_ERROR =
+  'Public links and API keys need TELEGRAM_SEAL_SECRET configured on this server (it keeps your Bot Token encrypted inside links).'
+
+function canSealTokens(): boolean {
+  return Boolean(getEnv('TELEGRAM_SEAL_SECRET') && globalThis.crypto?.subtle)
+}
+
+function parseMessageIdList(value: unknown): number[] | null {
+  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_SCOPED_MESSAGE_IDS) {
+    return null
+  }
+  const ids: number[] = []
+  for (const raw of value) {
+    if (typeof raw !== 'number' || !Number.isSafeInteger(raw) || raw <= 0) return null
+    if (!ids.includes(raw)) ids.push(raw)
+  }
+  return ids
+}
+
+/** Encrypts a payload with TELEGRAM_SEAL_SECRET. Returns null when no secret is configured. */
+async function sealBotPayload(payload: SealedBotPayload): Promise<string | null> {
+  if (!canSealTokens()) return null
   const jsonBytes = new TextEncoder().encode(JSON.stringify(payload))
-  const secret = getEnv('TELEGRAM_SEAL_SECRET')
-  if (secret && globalThis.crypto?.subtle) {
-    const iv = globalThis.crypto.getRandomValues(new Uint8Array(12))
-    const key = await deriveSealKey(secret)
-    const cipherBuf = await globalThis.crypto.subtle.encrypt(
-      { name: 'AES-GCM', iv },
-      key,
-      jsonBytes,
-    )
-    return {
-      sealedToken: `s1.${bytesToBase64Url(iv)}.${bytesToBase64Url(new Uint8Array(cipherBuf))}`,
-      encrypted: true,
-    }
-  }
-  return {
-    sealedToken: `b1.${bytesToBase64Url(jsonBytes)}`,
-    encrypted: false,
-  }
+  const iv = globalThis.crypto.getRandomValues(new Uint8Array(12))
+  const key = await deriveSealKey(getEnv('TELEGRAM_SEAL_SECRET'))
+  const cipherBuf = await globalThis.crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, jsonBytes)
+  return `s1.${bytesToBase64Url(iv)}.${bytesToBase64Url(new Uint8Array(cipherBuf))}`
 }
 
 async function unsealBotPayload(sealed: string): Promise<SealedBotPayload | null> {
@@ -251,21 +265,30 @@ async function unsealBotPayload(sealed: string): Promise<SealedBotPayload | null
       )
       rawJson = new TextDecoder().decode(plainBuf)
     } else if (sealed.startsWith('b1.')) {
+      // Legacy unencrypted tokens: still accepted so existing links keep working, never issued anymore.
       rawJson = new TextDecoder().decode(base64UrlToBytes(sealed.slice(3)))
     } else {
       return null
     }
 
-    const parsed = JSON.parse(rawJson) as { t?: unknown; c?: unknown; u?: unknown }
+    const parsed = JSON.parse(rawJson) as { t?: unknown; c?: unknown; u?: unknown; m?: unknown }
     if (!parsed || typeof parsed.t !== 'string' || !BOT_TOKEN_RE.test(parsed.t.trim())) {
       return null
     }
+    const chat =
+      typeof parsed.c === 'string' && CHAT_ID_RE.test(parsed.c.trim()) ? parsed.c.trim() : undefined
+    let scopedIds: number[] | undefined
+    if (parsed.m !== undefined) {
+      // Fail closed: a scoped token with a malformed scope must never act as an unscoped one.
+      const ids = parseMessageIdList(parsed.m)
+      if (!ids || !chat) return null
+      scopedIds = ids
+    }
     return {
       t: parsed.t.trim(),
-      ...(typeof parsed.c === 'string' && CHAT_ID_RE.test(parsed.c.trim())
-        ? { c: parsed.c.trim() }
-        : {}),
+      ...(chat ? { c: chat } : {}),
       ...(parsed.u === 1 ? { u: 1 as const } : {}),
+      ...(scopedIds ? { m: scopedIds } : {}),
     }
   } catch {
     return null
@@ -294,11 +317,11 @@ async function callTelegramBot<T>(
         description: `Invalid response from Telegram Bot API (HTTP ${res.status}).`,
       }
     }
-  } catch (err) {
+  } catch {
     return {
       ok: false,
       error_code: 502,
-      description: err instanceof Error ? err.message : 'Unable to reach Telegram Bot API.',
+      description: 'Unable to reach Telegram Bot API.',
     }
   }
 }
@@ -486,6 +509,8 @@ interface RelayTelegramMediaParams {
   metaOnly?: boolean
   cacheControl?: string
   maxBytes: number
+  /** Share post opened with a scoped pointer token: return a token scoped to the bundle's files. */
+  mintBundleScope?: boolean
 }
 
 function parseFolderTagFromCaption(caption?: string): { folderId: string | null; cleanCaption: string | null } {
@@ -512,6 +537,7 @@ async function relayTelegramMedia(params: RelayTelegramMediaParams): Promise<Res
     metaOnly = false,
     cacheControl = 'public, max-age=31536000, immutable',
     maxBytes,
+    mintBundleScope = false,
   } = params
 
   let tempForwardMsgId: number | null = null
@@ -583,19 +609,47 @@ async function relayTelegramMedia(params: RelayTelegramMediaParams): Promise<Res
         )
       }
 
+      let bundle: Record<string, unknown>
       try {
-        const bundle = JSON.parse(rawJson) as { v?: unknown; c?: unknown; f?: unknown }
-        if (!bundle || bundle.v !== 1 || typeof bundle.c !== 'string' || !Array.isArray(bundle.f)) {
-          return jsonResponse(
-            422,
-            { ok: false, error: 'Corrupted shared bundle manifest.' },
-            isHead,
-          )
-        }
-        return jsonResponse(200, { ok: true, bundle }, isHead)
+        bundle = JSON.parse(rawJson) as Record<string, unknown>
       } catch {
         return jsonResponse(422, { ok: false, error: 'Malformed shared bundle JSON.' }, isHead)
       }
+      if (!bundle || bundle.v !== 1 || typeof bundle.c !== 'string' || !Array.isArray(bundle.f)) {
+        return jsonResponse(
+          422,
+          { ok: false, error: 'Corrupted shared bundle manifest.' },
+          isHead,
+        )
+      }
+      // Never hand out a token stored inside the post (older clients saved unscoped ones there).
+      const publicBundle = { ...bundle }
+      delete publicBundle.bt
+
+      if (!mintBundleScope) {
+        return jsonResponse(200, { ok: true, bundle: publicBundle }, isHead)
+      }
+
+      if (bundle.c !== chatId) {
+        return jsonResponse(
+          422,
+          { ok: false, error: 'Shared bundle belongs to a different chat.' },
+          isHead,
+        )
+      }
+      const fileIds = parseMessageIdList(
+        bundle.f.map((entry: unknown) =>
+          entry && typeof entry === 'object' ? (entry as { id?: unknown }).id : undefined,
+        ),
+      )
+      if (!fileIds) {
+        return jsonResponse(422, { ok: false, error: 'Corrupted shared bundle manifest.' }, isHead)
+      }
+      const scopedBt = await sealBotPayload({ t: token, c: chatId, m: fileIds })
+      if (!scopedBt) {
+        return jsonResponse(503, { ok: false, error: SEAL_SECRET_REQUIRED_ERROR }, isHead)
+      }
+      return jsonResponse(200, { ok: true, bundle: publicBundle, bt: scopedBt }, isHead)
     }
 
     const media = extractMediaFromMessage(forwarded.result)
@@ -730,15 +784,8 @@ async function relayTelegramMedia(params: RelayTelegramMediaParams): Promise<Res
       status: upstream.status === 206 ? 206 : 200,
       headers,
     })
-  } catch (err) {
-    return jsonResponse(
-      502,
-      {
-        ok: false,
-        error: err instanceof Error ? err.message : 'Unexpected CDN relay failure.',
-      },
-      isHead,
-    )
+  } catch {
+    return jsonResponse(502, { ok: false, error: 'Unexpected CDN relay failure.' }, isHead)
   } finally {
     if (tempForwardMsgId !== null) {
       await callTelegramBot(botApiBase, token, 'deleteMessage', {
@@ -782,6 +829,7 @@ async function handleMediaRequest(request: Request, isHead: boolean): Promise<Re
 
   let token = serverToken
   let dynamicCacheChat = ''
+  let linkScope: { chatId: string; messageIds: number[] } | null = null
 
   if (!token) {
     const sealedParam = url.searchParams.get('bt')?.trim() ?? ''
@@ -789,7 +837,11 @@ async function handleMediaRequest(request: Request, isHead: boolean): Promise<Re
       const unsealed = await unsealBotPayload(sealedParam)
       if (unsealed) {
         token = unsealed.t
-        dynamicCacheChat = unsealed.c ?? ''
+        if (unsealed.m && unsealed.c) {
+          linkScope = { chatId: unsealed.c, messageIds: unsealed.m }
+        } else {
+          dynamicCacheChat = unsealed.c ?? ''
+        }
       }
     } else {
       const headerToken = request.headers.get('x-fylune-bot-token')?.trim() ?? ''
@@ -900,6 +952,16 @@ async function handleMediaRequest(request: Request, isHead: boolean): Promise<Re
   }
 
   const msgId = Number(msgIdRaw)
+
+  // Scoped share tokens open only the chat and messages they were issued for.
+  if (linkScope && (chatId !== linkScope.chatId || !linkScope.messageIds.includes(msgId))) {
+    return jsonResponse(
+      403,
+      { ok: false, error: 'This link does not grant access to that file.' },
+      isHead,
+    )
+  }
+
   const targetCacheChat = cacheChatEnv || dynamicCacheChat || chatId
 
   return relayTelegramMedia({
@@ -914,6 +976,7 @@ async function handleMediaRequest(request: Request, isHead: boolean): Promise<Re
     isShareMeta,
     forceDownload,
     maxBytes,
+    mintBundleScope: Boolean(linkScope) && isShareMeta,
   })
 }
 
@@ -975,7 +1038,7 @@ function buildOpenApiSpec(origin: string): Record<string, unknown> {
       schemas: {
         UploadResponse: {
           type: 'object',
-          required: ['ok', 'messageId', 'chatId', 'fileName', 'mimeType', 'size', 'cdnUrl', 'downloadUrl', 'apiUrl'],
+          required: ['ok', 'messageId', 'chatId', 'fileName', 'mimeType', 'size', 'apiUrl'],
           properties: {
             ok: { type: 'boolean', const: true },
             messageId: { type: 'integer' },
@@ -988,6 +1051,10 @@ function buildOpenApiSpec(origin: string): Record<string, unknown> {
             cdnUrl: { type: 'string', format: 'uri' },
             downloadUrl: { type: 'string', format: 'uri' },
             shareUrl: { type: 'string', format: 'uri' },
+            warning: {
+              type: 'string',
+              description: 'Set when public links could not be created (TELEGRAM_SEAL_SECRET missing).',
+            },
           },
         },
         FileMetadataResponse: {
@@ -1449,10 +1516,10 @@ async function handleApiFilesUpload(request: Request, url: URL): Promise<Respons
       body: tgForm,
     })
     tgRes = (await upstream.json()) as TgApiResult<TgMessagePayload>
-  } catch (err) {
+  } catch {
     return jsonResponse(502, {
       ok: false,
-      error: err instanceof Error ? err.message : 'Unable to upload file to Telegram Bot API.',
+      error: 'Unable to upload file to Telegram Bot API.',
     })
   }
 
@@ -1468,13 +1535,29 @@ async function handleApiFilesUpload(request: Request, url: URL): Promise<Respons
   const finalSize = media?.file_size ?? fileBlob.size
   const finalMime = inferMimeType(media?.mime_type ?? fileMime, cleanFileName)
 
+  const origin = getRequestPublicOrigin(request, url)
+  const apiUrl = `${origin}/api/v1/files/${msgId}`
+
+  // User keys carry their own bot token, so public links need a token scoped to this one file.
   let readOnlyBt: string | undefined
   if (auth.isUserKey) {
-    const ro = await sealBotPayload({ t: auth.botToken })
-    readOnlyBt = ro.sealedToken
+    const scoped = await sealBotPayload({ t: auth.botToken, c: auth.chatId, m: [msgId] })
+    if (!scoped) {
+      return jsonResponse(201, {
+        ok: true,
+        messageId: msgId,
+        chatId: auth.chatId,
+        fileName: cleanFileName,
+        mimeType: finalMime,
+        size: finalSize,
+        ...(folderId ? { folderId } : {}),
+        apiUrl,
+        warning: `File uploaded, but no public links were created. ${SEAL_SECRET_REQUIRED_ERROR}`,
+      })
+    }
+    readOnlyBt = scoped
   }
 
-  const origin = getRequestPublicOrigin(request, url)
   const cdnBase = `${origin}/cdn/${encodeURIComponent(auth.chatId)}/${msgId}/${encodeURIComponent(cleanFileName)}`
   const cdnParams = new URLSearchParams()
   if (readOnlyBt) cdnParams.set('bt', readOnlyBt)
@@ -1501,7 +1584,7 @@ async function handleApiFilesUpload(request: Request, url: URL): Promise<Respons
     mimeType: finalMime,
     size: finalSize,
     ...(folderId ? { folderId } : {}),
-    apiUrl: `${origin}/api/v1/files/${msgId}`,
+    apiUrl,
     cdnUrl,
     downloadUrl,
     ...(shareUrl ? { shareUrl } : {}),
@@ -1567,9 +1650,9 @@ export async function POST(request: Request): Promise<Response> {
     }
     const parsed = JSON.parse(rawBody || '{}') as {
       botToken?: unknown
-      cacheChatId?: unknown
       checkChatId?: unknown
       mintApiKey?: unknown
+      shareScopes?: unknown
     }
     const rawToken = typeof parsed.botToken === 'string' ? parsed.botToken.trim() : ''
     if (!BOT_TOKEN_RE.test(rawToken)) {
@@ -1621,42 +1704,64 @@ export async function POST(request: Request): Promise<Response> {
       }
     }
 
-    const cacheChatId =
-      typeof parsed.cacheChatId === 'string' &&
-      /^(-?\d+|@[a-zA-Z0-9_]{5,})$/.test(parsed.cacheChatId.trim())
-        ? parsed.cacheChatId.trim()
-        : undefined
-
+    const scopeChat = checkChatId && CHAT_ID_RE.test(checkChatId) ? checkChatId : ''
     const mintApiKey = parsed.mintApiKey === true
-    let apiKey: string | null = null
-    if (mintApiKey) {
-      const targetScopeChat = checkChatId && CHAT_ID_RE.test(checkChatId) ? checkChatId : cacheChatId
-      if (!targetScopeChat) {
+
+    let shareScopes: number[][] | null = null
+    if (parsed.shareScopes !== undefined) {
+      if (
+        !Array.isArray(parsed.shareScopes) ||
+        parsed.shareScopes.length === 0 ||
+        parsed.shareScopes.length > MAX_SHARE_SCOPES
+      ) {
         return jsonResponse(400, {
           ok: false,
-          error: 'Select a Telegram Channel or Group storage target before generating an API key.',
+          error: `shareScopes must list 1-${MAX_SHARE_SCOPES} scopes of message IDs.`,
         })
       }
-      if (canAccessChat === false) {
-        return jsonResponse(400, {
-          ok: false,
-          error:
-            chatAccessError ||
-            'Bot must be an Administrator of the target channel/group to generate an API key.',
-        })
+      const scopes: number[][] = []
+      for (const rawScope of parsed.shareScopes) {
+        const ids = parseMessageIdList(rawScope)
+        if (!ids) {
+          return jsonResponse(400, {
+            ok: false,
+            error: `Each share scope needs 1-${MAX_SCOPED_MESSAGE_IDS} positive message IDs.`,
+          })
+        }
+        scopes.push(ids)
       }
-      const keySealed = await sealBotPayload({
-        t: rawToken,
-        c: targetScopeChat,
-        u: 1,
-      })
-      apiKey = `${API_KEY_PREFIX}${keySealed.sealedToken}`
+      shareScopes = scopes
     }
 
-    const sealed = await sealBotPayload({
-      t: rawToken,
-      ...(cacheChatId ? { c: cacheChatId } : {}),
-    })
+    if ((mintApiKey || shareScopes) && !canSealTokens()) {
+      return jsonResponse(503, { ok: false, error: SEAL_SECRET_REQUIRED_ERROR })
+    }
+    if ((mintApiKey || shareScopes) && !scopeChat) {
+      return jsonResponse(400, {
+        ok: false,
+        error: 'Select a Telegram Channel or Group storage target first.',
+      })
+    }
+    if ((mintApiKey || shareScopes) && canAccessChat === false) {
+      return jsonResponse(400, {
+        ok: false,
+        error:
+          chatAccessError ||
+          'Bot must be an Administrator of the target channel/group first.',
+      })
+    }
+
+    let apiKey: string | null = null
+    if (mintApiKey) {
+      const keySealed = await sealBotPayload({ t: rawToken, c: scopeChat, u: 1 })
+      if (keySealed) apiKey = `${API_KEY_PREFIX}${keySealed}`
+    }
+
+    const shareTokens: string[] = []
+    for (const ids of shareScopes ?? []) {
+      const scoped = await sealBotPayload({ t: rawToken, c: scopeChat, m: ids })
+      if (scoped) shareTokens.push(scoped)
+    }
 
     return jsonResponse(200, {
       ok: true,
@@ -1667,9 +1772,9 @@ export async function POST(request: Request): Promise<Response> {
       },
       canAccessChat,
       chatAccessError,
-      sealedToken: sealed.sealedToken,
+      hasSealSecret: canSealTokens(),
       ...(apiKey ? { apiKey } : {}),
-      encrypted: sealed.encrypted,
+      ...(shareScopes ? { shareTokens } : {}),
     })
   } catch {
     return jsonResponse(400, { ok: false, error: 'Invalid JSON request body.' })
